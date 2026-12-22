@@ -30,7 +30,7 @@ class MainActivity : Activity() {
         super.onCreate(s)
         content = FrameLayout(this)
         val nav = LinearLayout(this)
-        listOf("🏠 Inicio" to ::home, "⚡ Ajustes" to ::tweaks, "📦 Apps" to ::apps).forEach { (t, page) ->
+        listOf("🏠 Inicio" to ::home, "⚡ Ajustes" to ::tweaks, "📦 Apps" to ::apps, "📊 RAM" to ::memory).forEach { (t, page) ->
             nav.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
                 text = t; isAllCaps = false; setOnClickListener { page() }
             }, LinearLayout.LayoutParams(0, dp(64), 1f))
@@ -70,6 +70,8 @@ class MainActivity : Activity() {
             listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale"), "0.5")
         tweak(p, "Forzar 144 Hz (gasta más batería)", "system",
             listOf("peak_refresh_rate", "min_refresh_rate"), "144.0")
+        tweak(p, "No buscar Wi-Fi con el Wi-Fi apagado", "global", listOf("wifi_scan_always_enabled"), "0")
+        tweak(p, "No buscar Bluetooth con el Bluetooth apagado", "global", listOf("ble_scan_always_enabled"), "0")
     }
 
     private fun ready() = try {
@@ -218,7 +220,12 @@ class MainActivity : Activity() {
         val search = EditText(this).apply { hint = "🔍 Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true }
         val onlyOff = CheckBox(this).apply { text = "Solo desactivadas"; setTextColor(Color.WHITE) }
         val list = ListView(this)
-        root.addView(search); root.addView(onlyOff); root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        val kind = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("Todas", "Usuario", "Sistema").forEachIndexed { i, t ->
+            kind.addView(RadioButton(this).apply { id = i + 1; text = t; setTextColor(Color.WHITE) })
+        }
+        kind.check(1)
+        root.addView(search); root.addView(kind); root.addView(onlyOff); root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         var all = listOf<ApplicationInfo>()
         var shown = listOf<ApplicationInfo>()
         var names = mapOf<String, String>()
@@ -230,7 +237,7 @@ class MainActivity : Activity() {
                 val a = shown[i]
                 val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
                 row.addView(ImageView(this@MainActivity).apply { setImageDrawable(a.loadIcon(packageManager)) }, LinearLayout.LayoutParams(dp(40), dp(40)))
-                row.addView(text("${names[a.packageName]}\n${a.packageName}" + if (a.enabled) "" else "\n⛔ Desactivada", 14f).apply { setPadding(dp(12), 0, 0, 0) })
+                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (a.enabled) "" else "\n⛔ Desactivada") + "\n" + describe(a.packageName, a.flags and ApplicationInfo.FLAG_SYSTEM != 0), 14f).apply { setPadding(dp(12), 0, 0, 0) })
                 return row
             }
         }
@@ -238,12 +245,12 @@ class MainActivity : Activity() {
         fun filter() {
             val q = search.text.toString()
             shown = all.filter { (!onlyOff.isChecked || !it.enabled) &&
+                (kind.checkedRadioButtonId == 1 || (kind.checkedRadioButtonId == 3) == (it.flags and ApplicationInfo.FLAG_SYSTEM != 0)) &&
                 (names[it.packageName]!!.contains(q, true) || it.packageName.contains(q, true)) }
             adapter.notifyDataSetChanged()
         }
         fun load() {
             all = packageManager.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
-                .filter { a -> critical.none { a.packageName == it || (it != "android" && a.packageName.startsWith(it)) } }
             names = all.associate { it.packageName to it.loadLabel(packageManager).toString() }
             all = all.sortedBy { names[it.packageName]!!.lowercase() }
             filter()
@@ -254,13 +261,63 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {}
         })
         onlyOff.setOnClickListener { filter() }
-        list.setOnItemClickListener { _, _, i, _ -> confirm(shown[i].packageName, !shown[i].enabled) { load() } }
+        kind.setOnCheckedChangeListener { _, _ -> filter() }
+        list.setOnItemClickListener { _, _, i, _ -> val app = shown[i]
+            if (app.enabled && isCritical(app.packageName)) show("Componente protegido", describe(app.packageName))
+            else confirm(app.packageName, !app.enabled) { load() } }
+        list.setOnItemLongClickListener { _, _, i, _ -> actions(shown[i].packageName); true }
+        root.addView(text("Mantén pulsada una app para detenerla o restringirla", 13f, Color.GRAY), 1)
         load()
+    }
+
+    private fun isCritical(p: String) = critical.any { p == it || (it != "android" && p.startsWith(it)) }
+
+    private fun actions(pkg: String) {
+        if (isCritical(pkg)) return toast("Componente protegido")
+        val options = arrayOf("Detener ahora", "Restringir en segundo plano (puede perder notificaciones)", "Permitir en segundo plano")
+        AlertDialog.Builder(this).setTitle(pkg).setItems(options) { _, i ->
+            run(when (i) {
+                0 -> "am force-stop $pkg"
+                1 -> "cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore"
+                else -> "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow"
+            })
+        }.show()
+    }
+
+    private fun memory() {
+        val p = page("Memoria")
+        val info = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        val gb = 1073741824.0
+        card(p, "🔄 Actualizar lista", "RAM disponible: %.1f de %.1f GB".format(info.availMem / gb, info.totalMem / gb)) { memory() }
+        if (!ready()) { card(p, "🔌 Conectar Shizuku", "Necesario para ver el consumo") { connect() }; return }
+        io({ sh("dumpsys meminfo") }, measurable = false) { ok, out ->
+            val line = Regex("""^\s*([\d,]+)K: (\S+) \(pid""")
+            val usage = out.substringAfter("Total PSS by process:").substringBefore("Total ").lines()
+                .mapNotNull { line.find(it) }
+                .groupBy({ it.groupValues[2].substringBefore(':') }, { it.groupValues[1].replace(",", "").toLong() })
+                .mapValues { it.value.sum() }.entries.sortedByDescending { it.value }.take(30)
+            if (!ok || usage.isEmpty()) show("No se pudo leer la memoria", out.take(3000))
+            else usage.forEach { (name, kb) ->
+                val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(name, 0)).toString() }
+                    catch (e: PackageManager.NameNotFoundException) { null }
+                card(p, "${label ?: name}  ·  ${kb / 1024} MB", if (label == null) "Proceso del sistema" else name) {
+                    if (label != null) actions(name)
+                }
+                p.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100; progress = (kb * 100 / usage[0].value).toInt()
+                })
+            }
+        }
     }
 
     private fun confirm(pkg: String, disabled: Boolean, after: () -> Unit) {
         AlertDialog.Builder(this).setTitle(if (disabled) "¿Activar?" else "¿Desactivar?")
-            .setMessage(pkg + if (disabled) "" else "\n\nAlgunas funciones podrían dejar de funcionar.")
+            .setMessage(pkg + "\n\n" + describe(pkg,
+                packageManager.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS).flags and ApplicationInfo.FLAG_SYSTEM != 0))
+            .setNeutralButton("Buscar en internet") { _, _ ->
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + pkg)))
+            }
             .setPositiveButton("Sí") { _, _ ->
                 io({ sh(if (disabled) "pm enable $pkg" else "pm disable-user --user 0 $pkg") }) { ok, out ->
                     after(); show(if (ok) "Listo" else "Error", out)
