@@ -213,6 +213,34 @@ class MainActivity : Activity() {
         "com.google.android.inputmethod", "com.motorola.launcher", "com.google.android.webview",
         "moe.shizuku", "com.optiedge", "com.android.shell")
 
+    // Base comunitaria UAD-ng, descargada al compilar el APK
+    private val uad by lazy { org.json.JSONObject(assets.open("uad.json").bufferedReader().readText()) }
+    private fun removal(p: String) = uad.optJSONObject(p)?.optString("removal") ?: ""
+
+    // 0 esencial, 1 bloatware conocido, 2 posible bloatware, 3 instalada por ti
+    private fun level(a: ApplicationInfo): Int {
+        val p = a.packageName
+        if (isCritical(p) || removal(p) == "Unsafe") return 0
+        if (removal(p) == "Recommended") return 1
+        if (a.flags and ApplicationInfo.FLAG_SYSTEM != 0) return 2
+        val by = try { packageManager.getInstallSourceInfo(p).installingPackageName } catch (e: Exception) { null }
+        if (by == null || by == "com.android.vending") return 3
+        val preinstalled = try { packageManager.getApplicationInfo(by, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0 }
+            catch (e: PackageManager.NameNotFoundException) { false }
+        return if (preinstalled && !by.contains("packageinstaller")) 2 else 3
+    }
+
+    private fun tag(p: String, level: Int) = when (level) {
+        0 -> "🔒 Esencial"
+        1 -> "🗑 Bloatware conocido"
+        2 -> "🟡 Posible bloatware" + when (removal(p)) {
+            "Advanced" -> " (puedes perder funciones)"
+            "Expert" -> " (riesgo alto)"
+            else -> " (sin verificar)"
+        }
+        else -> "👤 Instalada por ti"
+    }
+
     private fun apps() {
         content.removeAllViews()
         val root = column(); content.addView(root)
@@ -225,10 +253,13 @@ class MainActivity : Activity() {
             kind.addView(RadioButton(this).apply { id = i + 1; text = t; setTextColor(Color.WHITE) })
         }
         kind.check(1)
-        root.addView(search); root.addView(kind); root.addView(onlyOff); root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        val known = CheckBox(this).apply { text = "Bloatware conocido"; setTextColor(Color.WHITE) }
+        val possible = CheckBox(this).apply { text = "Posible bloatware"; setTextColor(Color.WHITE) }
+        root.addView(search); root.addView(kind); root.addView(known); root.addView(possible); root.addView(onlyOff); root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         var all = listOf<ApplicationInfo>()
         var shown = listOf<ApplicationInfo>()
         var names = mapOf<String, String>()
+        var levels = mapOf<String, Int>()
         val adapter = object : BaseAdapter() {
             override fun getCount() = shown.size
             override fun getItem(i: Int) = shown[i]
@@ -237,7 +268,7 @@ class MainActivity : Activity() {
                 val a = shown[i]
                 val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
                 row.addView(ImageView(this@MainActivity).apply { setImageDrawable(a.loadIcon(packageManager)) }, LinearLayout.LayoutParams(dp(40), dp(40)))
-                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (a.enabled) "" else "\n⛔ Desactivada") + "\n" + describe(a.packageName, a.flags and ApplicationInfo.FLAG_SYSTEM != 0), 14f).apply { setPadding(dp(12), 0, 0, 0) })
+                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (a.enabled) "" else "\n⛔ Desactivada") + "\n" + tag(a.packageName, levels[a.packageName]!!), 14f).apply { setPadding(dp(12), 0, 0, 0) })
                 return row
             }
         }
@@ -245,6 +276,7 @@ class MainActivity : Activity() {
         fun filter() {
             val q = search.text.toString()
             shown = all.filter { (!onlyOff.isChecked || !it.enabled) &&
+                (!(known.isChecked || possible.isChecked) || (known.isChecked && levels[it.packageName] == 1) || (possible.isChecked && levels[it.packageName] == 2)) &&
                 (kind.checkedRadioButtonId == 1 || (kind.checkedRadioButtonId == 3) == (it.flags and ApplicationInfo.FLAG_SYSTEM != 0)) &&
                 (names[it.packageName]!!.contains(q, true) || it.packageName.contains(q, true)) }
             adapter.notifyDataSetChanged()
@@ -252,6 +284,7 @@ class MainActivity : Activity() {
         fun load() {
             all = packageManager.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
             names = all.associate { it.packageName to it.loadLabel(packageManager).toString() }
+            levels = all.associate { it.packageName to level(it) }
             all = all.sortedBy { names[it.packageName]!!.lowercase() }
             filter()
         }
@@ -261,9 +294,11 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {}
         })
         onlyOff.setOnClickListener { filter() }
+        known.setOnClickListener { filter() }
+        possible.setOnClickListener { filter() }
         kind.setOnCheckedChangeListener { _, _ -> filter() }
         list.setOnItemClickListener { _, _, i, _ -> val app = shown[i]
-            if (app.enabled && isCritical(app.packageName)) show("Componente protegido", describe(app.packageName))
+            if (app.enabled && levels[app.packageName] == 0) show("Componente protegido", app.packageName)
             else confirm(app.packageName, !app.enabled) { load() } }
         list.setOnItemLongClickListener { _, _, i, _ -> actions(shown[i].packageName); true }
         root.addView(text("Mantén pulsada una app para detenerla o restringirla", 13f, Color.GRAY), 1)
@@ -313,8 +348,7 @@ class MainActivity : Activity() {
 
     private fun confirm(pkg: String, disabled: Boolean, after: () -> Unit) {
         AlertDialog.Builder(this).setTitle(if (disabled) "¿Activar?" else "¿Desactivar?")
-            .setMessage(pkg + "\n\n" + describe(pkg,
-                packageManager.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS).flags and ApplicationInfo.FLAG_SYSTEM != 0))
+            .setMessage(pkg + "\n\n" + tag(pkg, level(packageManager.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS))))
             .setNeutralButton("Buscar en internet") { _, _ ->
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + pkg)))
             }
