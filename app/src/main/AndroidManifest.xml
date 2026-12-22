@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
+  <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
   <application android:label="OptiEdge" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-    <activity android:name=".MainActivity" android:exported="true">
+    <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|uiMode|keyboardHidden">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
     <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku"
