@@ -64,6 +64,25 @@ class MainActivity : Activity() {
 
     private fun tweaks() {
         val p = page("Ajustes")
+        val guard = Switch(this).apply {
+            text = "🛡 Guardián: restringir apps cerradas"; setTextColor(Color.WHITE); textSize = 17f
+            background = round(cardColor); setPadding(dp(16), dp(20), dp(16), dp(20))
+            isChecked = guardPrefs().getBoolean("on", false)
+        }
+        guard.setOnClickListener {
+            val intent = Intent(this, Guard::class.java)
+            if (guard.isChecked && !ready()) { guard.isChecked = false; toast("Conecta Shizuku primero") }
+            else {
+                guardPrefs().edit().putBoolean("on", guard.isChecked).commit()
+                if (guard.isChecked) {
+                    requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+                    thread { shell("cmd deviceidle whitelist +$packageName") }
+                    startForegroundService(intent)
+                } else stopService(intent)
+            }
+        }
+        p.addView(guard)
+        card(p, "✋ Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
         card(p, "🧹 Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
         card(p, "🚀 Compilar apps", "Tarda varios minutos y puede calentar el móvil") { compileAll() }
         tweak(p, "Animaciones rápidas (0.5x)", "global",
@@ -85,14 +104,7 @@ class MainActivity : Activity() {
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
-    private fun sh(cmd: String): Pair<Boolean, String> = try {
-        val m = Shizuku::class.java.getDeclaredMethod("newProcess",
-            Array<String>::class.java, Array<String>::class.java, String::class.java)
-        m.isAccessible = true
-        val p = m.invoke(null, arrayOf("sh", "-c", "($cmd) 2>&1"), null, null) as Process
-        val out = p.inputStream.bufferedReader().readText().trim()
-        (p.waitFor() == 0) to out
-    } catch (e: Exception) { false to e.toString() }
+    private fun sh(cmd: String) = shell(cmd)
 
     @Volatile private var cancelled = false
     private var bar: ProgressBar? = null
@@ -239,6 +251,20 @@ class MainActivity : Activity() {
             else -> " (sin verificar)"
         }
         else -> "👤 Instalada por ti"
+    }
+
+    private fun chooseExceptions() {
+        val list = packageManager.getInstalledApplications(0)
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName != packageName }
+            .map { it.packageName to it.loadLabel(packageManager).toString() }.sortedBy { it.second.lowercase() }
+        val chosen = exceptions().toMutableSet()
+        AlertDialog.Builder(this).setTitle("No restringir")
+            .setMultiChoiceItems(list.map { it.second }.toTypedArray(),
+                BooleanArray(list.size) { list[it].first in chosen }) { _, i, on ->
+                if (on) chosen.add(list[i].first) else chosen.remove(list[i].first)
+            }
+            .setPositiveButton("Guardar") { _, _ -> guardPrefs().edit().putStringSet("skip", chosen).apply() }
+            .setNegativeButton("Cancelar", null).show()
     }
 
     private fun apps() {

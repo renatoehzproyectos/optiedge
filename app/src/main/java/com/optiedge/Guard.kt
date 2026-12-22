@@ -1,0 +1,109 @@
+package com.optiedge
+
+import android.app.*
+import android.content.*
+import android.content.pm.ApplicationInfo
+import android.os.IBinder
+import rikka.shizuku.Shizuku
+import kotlin.concurrent.thread
+
+fun shell(cmd: String): Pair<Boolean, String> = try {
+    val m = Shizuku::class.java.getDeclaredMethod("newProcess",
+        Array<String>::class.java, Array<String>::class.java, String::class.java)
+    m.isAccessible = true
+    val p = m.invoke(null, arrayOf("sh", "-c", "($cmd) 2>&1"), null, null) as Process
+    val out = p.inputStream.bufferedReader().readText().trim()
+    (p.waitFor() == 0) to out
+} catch (e: Exception) { false to e.toString() }
+
+fun Context.guardPrefs(): SharedPreferences = getSharedPreferences("guard", Context.MODE_PRIVATE)
+
+// Mensajería, correo, relojes y similares quedan exentos por defecto
+fun Context.exceptions(): Set<String> = guardPrefs().getStringSet("skip", null) ?: setOf(
+    "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms",
+    "com.facebook.orca", "com.discord", "moe.shizuku.privileged.api")
+
+class Guard : Service() {
+    @Volatile private var active = false
+    private var worker: Thread? = null
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+        startForeground(1, note("Vigilando apps cerradas"))
+        if (!active) {
+            active = true
+            worker = thread {
+                while (active) {
+                    try { cycle() } catch (e: Exception) { notify("Error: ${e.message}") }
+                    try { Thread.sleep(60_000) } catch (e: InterruptedException) { }
+                }
+                if (!guardPrefs().getBoolean("on", false)) restore()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun note(t: String): Notification {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel("guard", "Guardián", NotificationManager.IMPORTANCE_LOW))
+        return Notification.Builder(this, "guard").setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle("OptiEdge Guardián").setContentText(t).setOngoing(true).build()
+    }
+
+    private fun notify(t: String) = getSystemService(NotificationManager::class.java).notify(1, note(t))
+
+    private fun cycle() {
+        if (!Shizuku.pingBinder()) return notify("Esperando a Shizuku")
+        val recents = shell("dumpsys activity recents")
+        val front = shell("dumpsys activity activities | grep ResumedActivity")
+        val services = shell("dumpsys activity services")
+        val ps = shell("ps -A -o NAME")
+        // Si no se puede saber qué está en uso, no se toca nada
+        if (!recents.first || !recents.second.contains("RECENT TASKS") || !front.first || !services.first || !ps.first)
+            return notify("No se pudo leer el estado; sin cambios")
+
+        val open = Regex("""(?:A=\d+:|realActivity=\{?|cmp=)([\w.]+)""")
+            .findAll(recents.second).map { it.groupValues[1] }.toMutableSet()
+        Regex(""" ([\w.]+)/""").findAll(front.second).forEach { open.add(it.groupValues[1]) }
+        // Apps con servicio visible (música, navegación, descargas)
+        services.second.split("* ServiceRecord").filter { "isForeground=true" in it }.forEach { block ->
+            Regex("""packageName=([\w.]+)""").find(block)?.let { open.add(it.groupValues[1]) }
+        }
+        val running = ps.second.lines().map { it.trim().substringBefore(':') }.toSet()
+        val skip = exceptions() + packageName
+        val mine = guardPrefs().getStringSet("restricted", emptySet())!!.toMutableSet()
+
+        for (app in packageManager.getInstalledApplications(0)) {
+            val p = app.packageName
+            if (app.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
+            if (p in open || p in skip) {
+                if (p in mine && shell("cmd appops set $p RUN_ANY_IN_BACKGROUND allow").first) mine.remove(p)
+            } else if (p in running) {
+                if (p !in mine) {
+                    val mode = shell("cmd appops get $p RUN_ANY_IN_BACKGROUND")
+                    // Si ya la restringiste a mano, se respeta
+                    if (mode.first && "ignore" !in mode.second &&
+                        shell("cmd appops set $p RUN_ANY_IN_BACKGROUND ignore").first) mine.add(p)
+                }
+                shell("am kill $p")
+            }
+        }
+        guardPrefs().edit().putStringSet("restricted", mine).commit()
+        notify("Apps restringidas: ${mine.size}")
+    }
+
+    private fun restore() {
+        val left = guardPrefs().getStringSet("restricted", emptySet())!!
+            .filterNot { shell("cmd appops set $it RUN_ANY_IN_BACKGROUND allow").first }.toSet()
+        guardPrefs().edit().putStringSet("restricted", left).commit()
+    }
+
+    override fun onDestroy() { active = false; worker?.interrupt() }
+}
+
+class Boot : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        if (c.guardPrefs().getBoolean("on", false)) c.startForegroundService(Intent(c, Guard::class.java))
+    }
+}
