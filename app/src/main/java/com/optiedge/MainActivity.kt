@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         "Guardián" in t && "Excepciones" !in t -> R.drawable.ic_shield
         "Excepciones" in t -> R.drawable.ic_list
         "Compactar" in t -> R.drawable.ic_compress
+        "Red y ping" in t || "Medir" in t -> R.drawable.ic_link
         "Actualizar" in t -> R.drawable.ic_refresh
         else -> R.drawable.ic_memory
     }
@@ -175,6 +176,8 @@ class MainActivity : Activity() {
         card(p, "Compactar RAM", "Comprime procesos sin cerrarlos") { compact() }
         card(p, "Limitar apps en caché", "Menos RAM a cambio de más recargas") { cacheLimit() }
         card(p, "Compactar cada cierto tiempo", "Requiere el Guardián encendido") { chooseInterval() }
+        card(p, "Estado del compresor", "Comprueba en vivo que está funcionando") { compressorStatus() }
+        card(p, "Red y ping", "Medir y ajustar Wi-Fi y datos") { network() }
         card(p, "Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
         p = group(root, "RENDIMIENTO Y MEMORIA")
         card(p, "Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
@@ -415,6 +418,68 @@ class MainActivity : Activity() {
                         if (!prefs.contains(key)) prefs.edit().putString(key, old.second).commit()
                         sh("device_config put $target ${if (i == 0) 32 else 16}")
                     }
+                }
+            }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
+        }.show()
+    }
+
+    private fun compressorStatus() {
+        val p = page("Compresor")
+        val state = text("", 22f)
+        val detail = text("", 15f, Color.LTGRAY)
+        p.addView(state); p.addView(detail)
+        val tick = object : Runnable {
+            override fun run() {
+                if (!state.isAttachedToWindow) return
+                val g = guardPrefs()
+                val last = g.getLong("lastRun", 0)
+                val every = g.getInt("every", 0)
+                val ago = (System.currentTimeMillis() - last) / 1000
+                val on = g.getBoolean("on", false)
+                val late = every > 0 && (last == 0L || ago > every * 2 + 60)
+                state.text = if (!on) "Guardián apagado" else if (!ready()) "Sin Shizuku"
+                    else if (every == 0) "Modo automático" else if (late) "Sin actividad reciente" else "Funcionando"
+                state.setTextColor(if (on && ready() && !late) accent else 0xFFFFB74D.toInt())
+                detail.text = if (last == 0L) "Todavía no hay compactaciones registradas" else
+                    "Última: hace $ago s\nDuró: ${g.getLong("lastMs", 0) / 1000.0} s\nApps aceptadas: ${g.getInt("lastCount", 0)}\nTotal de veces: ${g.getInt("runs", 0)}\nRAM disponible ahora: ${freeMb()} MB"
+                state.postDelayed(this, 1000)
+            }
+        }
+        state.post(tick)
+    }
+
+    private fun network() {
+        val p = page("Red")
+        card(p, "Medir ping", "10 paquetes a tres destinos") {
+            io({
+                true to listOf("1.1.1.1", "8.8.8.8", "roblox.com").joinToString("\n\n") {
+                    "$it\n" + sh("ping -c 10 -i 0.3 -W 2 $it").second.lines().takeLast(2).joinToString("\n")
+                }
+            }, measurable = false) { _, out -> show("Ping (min/promedio/máx)", out) }
+        }
+        card(p, "Modo juego: activar", "Wi-Fi de baja latencia y sin datos en segundo plano") {
+            run("cmd wifi force-low-latency-mode enabled; cmd netpolicy set restrict-background true")
+        }
+        card(p, "Modo juego: desactivar", "Vuelve a lo normal") {
+            run("cmd wifi force-low-latency-mode disabled; cmd netpolicy set restrict-background false")
+        }
+        card(p, "DNS privado", "Abre webs; no suele cambiar el ping del juego") { chooseDns() }
+    }
+
+    private fun chooseDns() {
+        val names = arrayOf("Cloudflare", "Google", "Restaurar original")
+        AlertDialog.Builder(this).setTitle("DNS privado").setItems(names) { _, i ->
+            io({
+                if (!prefs.contains("dnsMode")) prefs.edit()
+                    .putString("dnsMode", sh("settings get global private_dns_mode").second)
+                    .putString("dnsHost", sh("settings get global private_dns_specifier").second).commit()
+                fun put(key: String, v: String) = sh(if (v == "null") "settings delete global $key" else "settings put global $key $v")
+                if (i == 2) {
+                    put("private_dns_specifier", prefs.getString("dnsHost", "null")!!)
+                    put("private_dns_mode", prefs.getString("dnsMode", "null")!!)
+                } else {
+                    put("private_dns_specifier", if (i == 0) "one.one.one.one" else "dns.google")
+                    put("private_dns_mode", "hostname")
                 }
             }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
         }.show()

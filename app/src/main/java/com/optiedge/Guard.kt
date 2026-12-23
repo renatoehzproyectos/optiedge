@@ -51,13 +51,19 @@ class Guard : Service() {
     }
 
     private fun compactApps() {
+        val start = android.os.SystemClock.elapsedRealtime()
+        var accepted = 0
         val ps = shell("dumpsys activity processes | grep ProcessRecord")
         Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
             .map { it.groupValues[1] }.filter { it != "system" }.distinct()
             .toList().chunked(8).forEach { group ->
-                if (active) shell(group.joinToString(" ") { "am compact full $it &" } + " wait")
+                if (active) accepted += shell(group.joinToString(" ") { "am compact full $it >/dev/null 2>&1 && echo OK &" } + " wait")
+                    .second.lines().count { it == "OK" }
             }
         if (active) shell("am compact system")
+        guardPrefs().edit().putLong("lastRun", System.currentTimeMillis()).putInt("lastCount", accepted)
+            .putLong("lastMs", android.os.SystemClock.elapsedRealtime() - start)
+            .putInt("runs", guardPrefs().getInt("runs", 0) + 1).apply()
     }
 
     // Poca RAM (menos del 35 % libre): compacta, como mucho cada 10 minutos
