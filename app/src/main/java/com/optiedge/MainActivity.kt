@@ -367,6 +367,10 @@ class MainActivity : Activity() {
                 if (sh("am compact full $name").first) ok++
                 step(i + 1, list.size, name)
             }
+            // Extras: si el sistema no los admite, quedan en el registro de errores
+            step(list.size, list.size, "Compactando procesos del sistema")
+            sh("am compact system")
+            sh("pidof surfaceflinger").second.toIntOrNull()?.let { sh("am compact native full $it") }
             Thread.sleep(3000)
             true to "Órdenes aceptadas: $ok de ${list.size}\nRAM disponible antes: $before MB\nDespués: ${freeMb()} MB"
         }
