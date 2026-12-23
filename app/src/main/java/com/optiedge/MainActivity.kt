@@ -437,21 +437,22 @@ class MainActivity : Activity() {
                 val a = shown[i]
                 val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
                 row.addView(ImageView(this@MainActivity).apply { setImageDrawable(a.loadIcon(packageManager)) }, LinearLayout.LayoutParams(dp(40), dp(40)))
-                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (a.enabled) "" else "\nDesactivada") + "\n" + tag(a.packageName, levels[a.packageName]!!), 14f).apply { setPadding(dp(12), 0, 0, 0) })
+                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (!installed(a)) "\nQuitada (toca para restaurar)" else if (a.enabled) "" else "\nDesactivada") + "\n" + tag(a.packageName, levels[a.packageName]!!), 14f).apply { setPadding(dp(12), 0, 0, 0) })
                 return row
             }
         }
         list.adapter = adapter
         fun filter() {
             val q = search.text.toString()
-            shown = all.filter { (!onlyOff.isChecked || !it.enabled) &&
+            shown = all.filter { (!onlyOff.isChecked || !it.enabled || !installed(it)) &&
                 (!(known.isChecked || possible.isChecked) || (known.isChecked && levels[it.packageName] == 1) || (possible.isChecked && levels[it.packageName] == 2)) &&
                 (kind.checkedRadioButtonId == 1 || (kind.checkedRadioButtonId == 3) == (it.flags and ApplicationInfo.FLAG_SYSTEM != 0)) &&
                 (names[it.packageName]!!.contains(q, true) || it.packageName.contains(q, true)) }
             adapter.notifyDataSetChanged()
         }
         fun load() {
-            all = packageManager.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
+            all = packageManager.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES)
+                .filter { installed(it) || it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
             names = all.associate { it.packageName to it.loadLabel(packageManager).toString() }
             levels = all.associate { it.packageName to level(it) }
             all = all.sortedBy { names[it.packageName]!!.lowercase() }
@@ -467,7 +468,8 @@ class MainActivity : Activity() {
         possible.setOnClickListener { filter() }
         kind.setOnCheckedChangeListener { _, _ -> filter() }
         list.setOnItemClickListener { _, _, i, _ -> val app = shown[i]
-            if (app.enabled && levels[app.packageName] == 0) protectedApp(app.packageName) { load() }
+            if (!installed(app)) restoreApp(app.packageName) { load() }
+            else if (app.enabled && levels[app.packageName] == 0) protectedApp(app.packageName) { load() }
             else confirm(app.packageName, !app.enabled) { load() } }
         list.setOnItemLongClickListener { _, _, i, _ -> actions(shown[i].packageName); true }
         root.addView(text("Mantén pulsada una app para detenerla o restringirla", 13f, Color.GRAY), 1)
@@ -535,6 +537,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun installed(a: ApplicationInfo) = a.flags and ApplicationInfo.FLAG_INSTALLED != 0
+
+    private fun offerRemoval(pkg: String, after: () -> Unit) {
+        val system = packageManager.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS)
+            .flags and ApplicationInfo.FLAG_SYSTEM != 0
+        if (!system) return show("No se puede desactivar", pkg)
+        AlertDialog.Builder(this).setTitle("El sistema no permite desactivarla")
+            .setMessage("$pkg\n\nPuedes intentar quitarla solo para tu usuario. Sigue en el sistema y se puede restaurar desde esta lista, pero podrías perder sus ajustes y datos.")
+            .setPositiveButton("Quitar") { _, _ ->
+                io({ sh("pm uninstall --user 0 $pkg") }, measurable = false) { ok, out ->
+                    after(); show(if (ok && "Success" in out) "Quitada" else "Error", out)
+                }
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun restoreApp(pkg: String, after: () -> Unit) {
+        io({ sh("cmd package install-existing --user 0 $pkg") }, measurable = false) { ok, out ->
+            after(); show(if (ok) "Restaurada" else "Error", out)
+        }
+    }
+
     private fun confirm(pkg: String, disabled: Boolean, after: () -> Unit) {
         AlertDialog.Builder(this).setTitle(if (disabled) "¿Activar?" else "¿Desactivar?")
             .setMessage(pkg + "\n\n" + tag(pkg, level(packageManager.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS))))
@@ -543,7 +566,9 @@ class MainActivity : Activity() {
             }
             .setPositiveButton("Sí") { _, _ ->
                 io({ sh(if (disabled) "pm enable $pkg" else "pm disable-user --user 0 $pkg") }) { ok, out ->
-                    after(); show(if (ok) "Listo" else "Error", out)
+                    after()
+                    if (!ok && "non-disable" in out) offerRemoval(pkg, after)
+                    else show(if (ok) "Listo" else "Error", out)
                 }
             }.setNegativeButton("No", null).show()
     }
