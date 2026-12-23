@@ -358,21 +358,33 @@ class MainActivity : Activity() {
 
     private fun compact() = io({
         val before = freeMb()
-        val ps = sh("ps -A -o NAME")
+        // Solo los procesos de apps que ActivityManager conoce
+        val ps = sh("dumpsys activity processes | grep ProcessRecord")
         if (!ps.first) ps else {
-            val list = ps.second.lines().map { it.trim() }.filter { it.matches(Regex("""[a-zA-Z]\w*(\.\w+)+(:\w+)?""")) }.distinct()
+            val list = Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
+                .map { it.groupValues[1] }.filter { it != "system" }.distinct().toList()
             var ok = 0
             list.forEachIndexed { i, name ->
                 step(i, list.size, name)
+                // Primero pide soltar cachés; las apps en uso rechazan la petición
+                sh("am send-trim-memory $name COMPLETE")
                 if (sh("am compact full $name").first) ok++
                 step(i + 1, list.size, name)
             }
             // Extras: si el sistema no los admite, quedan en el registro de errores
             step(list.size, list.size, "Compactando procesos del sistema")
             sh("am compact system")
-            sh("pidof surfaceflinger").second.toIntOrNull()?.let { sh("am compact native full $it") }
+            // Nativos: por PID. Se omiten hilos del kernel (RSS 0) y las apps ya compactadas
+            val natives = sh("ps -A -o PID,RSS,NAME").second.lines().map { it.trim().split(Regex("\\s+")) }
+                .filter { it.size == 3 && (it[1].toLongOrNull() ?: 0) > 0 && it[2] !in list }
+            var nativeOk = 0
+            natives.forEachIndexed { i, p ->
+                step(i, natives.size, p[2])
+                if (sh("am compact native full ${p[0]}").first) nativeOk++
+                step(i + 1, natives.size, p[2])
+            }
             Thread.sleep(3000)
-            true to "Órdenes aceptadas: $ok de ${list.size}\nRAM disponible antes: $before MB\nDespués: ${freeMb()} MB"
+            true to "Apps aceptadas: $ok de ${list.size}\nNativos aceptados: $nativeOk de ${natives.size}\nRAM disponible antes: $before MB\nDespués: ${freeMb()} MB"
         }
     }) { ok, out -> show(if (ok) "Resultado" else "Error", out) }
 

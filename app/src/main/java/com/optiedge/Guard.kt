@@ -32,11 +32,37 @@ class Guard : Service() {
     @Volatile private var active = false
     private var worker: Thread? = null
 
+    private var lastCompact = 0L
+    private var listening = false
+
+    // Al apagar la pantalla se compacta, como mucho una vez cada 10 minutos
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastCompact != 0L && now - lastCompact < 600_000) return
+            lastCompact = now
+            thread {
+                if (!Shizuku.pingBinder()) return@thread
+                // Restringe las apps cerradas sin esperar al siguiente minuto
+                try { if (active) cycle() } catch (e: Exception) { ErrorLog.add("Guardián: ${e.message}") }
+                val ps = shell("dumpsys activity processes | grep ProcessRecord")
+                Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
+                    .map { it.groupValues[1] }.filter { it != "system" }.distinct()
+                    .forEach { if (active) shell("am compact full $it") }
+                if (active) shell("am compact system")
+            }
+        }
+    }
+
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         ErrorLog.init(this)
         startForeground(1, note("Vigilando apps cerradas"))
+        if (!listening) {
+            registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            listening = true
+        }
         if (!active) {
             active = true
             worker = thread {
@@ -59,7 +85,7 @@ class Guard : Service() {
 
     private fun notify(t: String) = getSystemService(NotificationManager::class.java).notify(1, note(t))
 
-    private fun cycle() {
+    @Synchronized private fun cycle() {
         if (!Shizuku.pingBinder()) return notify("Esperando a Shizuku")
         val recents = shell("dumpsys activity recents")
         val front = shell("dumpsys activity activities | grep ResumedActivity")
@@ -108,7 +134,10 @@ class Guard : Service() {
         guardPrefs().edit().putStringSet("restricted", left).commit()
     }
 
-    override fun onDestroy() { active = false; worker?.interrupt() }
+    override fun onDestroy() {
+        if (listening) unregisterReceiver(screenOff)
+        active = false; worker?.interrupt()
+    }
 }
 
 class Boot : BroadcastReceiver() {
