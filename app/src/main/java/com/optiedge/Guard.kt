@@ -13,8 +13,13 @@ fun shell(cmd: String): Pair<Boolean, String> = try {
     m.isAccessible = true
     val p = m.invoke(null, arrayOf("sh", "-c", "($cmd) 2>&1"), null, null) as Process
     val out = p.inputStream.bufferedReader().readText().trim()
-    (p.waitFor() == 0) to out
-} catch (e: Exception) { false to e.toString() }
+    val code = p.waitFor()
+    if (code != 0) ErrorLog.add("$cmd -> código $code\n${out.take(1000)}")
+    (code == 0) to out
+} catch (e: Exception) {
+    ErrorLog.add("$cmd\n${e.stackTraceToString().take(2000)}")
+    false to e.toString()
+}
 
 fun Context.guardPrefs(): SharedPreferences = getSharedPreferences("guard", Context.MODE_PRIVATE)
 
@@ -30,12 +35,13 @@ class Guard : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+        ErrorLog.init(this)
         startForeground(1, note("Vigilando apps cerradas"))
         if (!active) {
             active = true
             worker = thread {
                 while (active) {
-                    try { cycle() } catch (e: Exception) { notify("Error: ${e.message}") }
+                    try { cycle() } catch (e: Exception) { ErrorLog.add("Guardián: ${e.stackTraceToString().take(2000)}"); notify("Error: ${e.message}") }
                     try { Thread.sleep(60_000) } catch (e: InterruptedException) { }
                 }
                 if (!guardPrefs().getBoolean("on", false)) restore()
@@ -70,6 +76,9 @@ class Guard : Service() {
         services.second.split("* ServiceRecord").filter { "isForeground=true" in it }.forEach { block ->
             Regex("""packageName=([\w.]+)""").find(block)?.let { open.add(it.groupValues[1]) }
         }
+        // El teclado activo nunca se restringe
+        android.provider.Settings.Secure.getString(contentResolver, "default_input_method")
+            ?.let { open.add(it.substringBefore('/')) }
         val running = ps.second.lines().map { it.trim().substringBefore(':') }.toSet()
         val skip = exceptions() + packageName
         val mine = guardPrefs().getStringSet("restricted", emptySet())!!.toMutableSet()

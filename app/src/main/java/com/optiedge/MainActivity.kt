@@ -28,6 +28,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        ErrorLog.init(this)
         content = FrameLayout(this)
         val nav = LinearLayout(this)
         listOf(Triple("Inicio", R.drawable.ic_home, ::home), Triple("Ajustes", R.drawable.ic_tune, ::tweaks),
@@ -82,9 +83,22 @@ class MainActivity : Activity() {
         "Guardián" in t && "Excepciones" !in t -> R.drawable.ic_shield
         "Excepciones" in t -> R.drawable.ic_list
         "Compactar" in t -> R.drawable.ic_compress
-        "Resolución" in t -> R.drawable.ic_screen
         "Actualizar" in t -> R.drawable.ic_refresh
         else -> R.drawable.ic_memory
+    }
+
+    private fun errorLog() {
+        val p = page("Errores")
+        val log = ErrorLog.read()
+        card(p, "Copiar registro", "Pégalo en el chat para revisarlo") {
+            getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText("OptiEdge", ErrorLog.read()))
+            toast("Copiado")
+        }
+        card(p, "Borrar registro", "Empezar de cero") { ErrorLog.clear(); errorLog() }
+        p.addView(text(log.ifEmpty { "Sin errores registrados" }, 12f, Color.LTGRAY).apply {
+            setTextIsSelectable(true); setPadding(0, dp(16), 0, 0)
+        })
     }
 
     private fun group(parent: LinearLayout, title: String): LinearLayout {
@@ -96,6 +110,9 @@ class MainActivity : Activity() {
 
     private fun home() {
         val p = page("Resumen")
+        // Pestaña oculta: tocar el título 5 veces
+        var taps = 0
+        p.getChildAt(0).setOnClickListener { if (++taps >= 5) { taps = 0; errorLog() } }
         val search = EditText(this).apply {
             hint = "Buscar herramienta"; isSingleLine = true; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
             background = round(cardColor); setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -120,8 +137,7 @@ class MainActivity : Activity() {
             Triple("Conectar Shizuku", if (ready()) "Conectado" else "Toca para dar permiso", { connect() }),
             Triple("Analizar dispositivo", "Batería, memoria y temperatura", { analyze() }),
             Triple("Limpiar cachés", "Libera espacio temporal", { run("pm trim-caches 999G") }),
-            Triple("Compactar RAM", "Comprime procesos sin cerrarlos", { compact() }),
-            Triple("Resolución de juegos", "Renderizar al 70-90 % o restaurar", { games() }))
+            Triple("Compactar RAM", "Comprime procesos sin cerrarlos", { compact() }))
         fun show(q: String) {
             tools.removeAllViews()
             actions.filter { it.first.contains(q, true) || it.second.contains(q, true) }
@@ -158,7 +174,6 @@ class MainActivity : Activity() {
         p.addView(guard)
         card(p, "Compactar RAM", "Comprime procesos sin cerrarlos") { compact() }
         card(p, "Limitar apps en caché", "Menos RAM a cambio de más recargas") { cacheLimit() }
-        card(p, "Resolución de juegos", "Renderizar al 70-90 % o restaurar") { games() }
         card(p, "Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
         p = group(root, "RENDIMIENTO Y MEMORIA")
         card(p, "Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
@@ -300,8 +315,7 @@ class MainActivity : Activity() {
 
     private val critical = listOf("android", "com.android.systemui", "com.android.settings",
         "com.android.phone", "com.android.providers.", "com.google.android.gms", "com.google.android.gsf",
-        "com.google.android.permissioncontroller", "com.google.android.packageinstaller",
-        "com.google.android.inputmethod", "com.motorola.launcher", "com.google.android.webview",
+        "com.google.android.permissioncontroller", "com.google.android.packageinstaller", "com.motorola.launcher", "com.google.android.webview",
         "moe.shizuku", "com.optiedge", "com.android.shell")
 
     // Base comunitaria UAD-ng, descargada al compilar el APK
@@ -382,43 +396,6 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun games() {
-        val list = packageManager.getInstalledApplications(0)
-            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName != packageName }
-            .map { it.packageName to it.loadLabel(packageManager).toString() }.sortedBy { it.second.lowercase() }
-        AlertDialog.Builder(this).setTitle("Elige un juego")
-            .setItems(list.map { it.second }.toTypedArray()) { _, i -> scale(list[i].first) }.show()
-    }
-
-    private fun scale(pkg: String) {
-        val options = arrayOf("90 %", "80 % (recomendado para probar)", "70 %", "Restaurar original")
-        AlertDialog.Builder(this).setTitle("Cierra el juego antes de cambiar").setItems(options) { _, i ->
-            io({
-                val key = "game:$pkg"
-                if (i == 3) {
-                    val old = prefs.getString(key, null)
-                    if (old == null) false to "No hay cambios guardados para este juego"
-                    else {
-                        val r = sh(if (old == "null") "device_config delete game_overlay $pkg"
-                            else "device_config put game_overlay $pkg '$old'")
-                        val m = sh("cmd game mode standard $pkg")
-                        if (r.first) prefs.edit().remove(key).commit()
-                        (r.first && m.first) to "${r.second}\n${m.second}\nRestaurado"
-                    }
-                } else {
-                    val old = sh("device_config get game_overlay $pkg")
-                    if (!old.first) old else {
-                        if (!prefs.contains(key)) prefs.edit().putString(key, old.second).commit()
-                        val factor = listOf("0.9", "0.8", "0.7")[i]
-                        val r = sh("device_config put game_overlay $pkg mode=2,downscaleFactor=$factor")
-                        val m = if (r.first) sh("cmd game mode performance $pkg") else r
-                        m.first to "${m.second}\nAbre el juego y compara. Puede que el sistema o el juego lo ignoren."
-                    }
-                }
-            }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
-        }.show()
-    }
-
     private fun chooseExceptions() {
         val list = packageManager.getInstalledApplications(0)
             .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName != packageName }
@@ -490,14 +467,34 @@ class MainActivity : Activity() {
         possible.setOnClickListener { filter() }
         kind.setOnCheckedChangeListener { _, _ -> filter() }
         list.setOnItemClickListener { _, _, i, _ -> val app = shown[i]
-            if (app.enabled && levels[app.packageName] == 0) show("Componente protegido", app.packageName)
+            if (app.enabled && levels[app.packageName] == 0) protectedApp(app.packageName) { load() }
             else confirm(app.packageName, !app.enabled) { load() } }
         list.setOnItemLongClickListener { _, _, i, _ -> actions(shown[i].packageName); true }
         root.addView(text("Mantén pulsada una app para detenerla o restringirla", 13f, Color.GRAY), 1)
         load()
     }
 
-    private fun isCritical(p: String) = critical.any { p == it || (it != "android" && p.startsWith(it)) }
+    private fun isCritical(p: String) = inUse(p) || critical.any { p == it || (it != "android" && p.startsWith(it)) }
+
+    // Teclado y pantalla de inicio que se están usando ahora
+    private fun inUse(p: String): Boolean {
+        val keyboard = android.provider.Settings.Secure.getString(contentResolver, "default_input_method")?.substringBefore('/')
+        val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        return p == keyboard || p == home
+    }
+
+    // Desactivarlos puede dejar el teléfono inutilizable, así que no se pueden forzar
+    private fun protectedApp(pkg: String, after: () -> Unit) {
+        val never = setOf("android", "com.android.systemui", "com.android.settings", "com.android.shell",
+            "com.optiedge", "moe.shizuku.privileged.api")
+        if (inUse(pkg)) return show("En uso", "Es tu teclado o pantalla de inicio actual. Cambia a otro primero.")
+        if (pkg in never) return show("No se puede forzar", "$pkg es imprescindible para el teléfono o para OptiEdge.")
+        AlertDialog.Builder(this).setTitle("Componente protegido")
+            .setMessage("$pkg\n\nForzar su desactivación puede romper funciones o impedir que el teléfono funcione bien.")
+            .setPositiveButton("Forzar") { _, _ -> confirm(pkg, false, after) }
+            .setNegativeButton("Cancelar", null).show()
+    }
 
     private fun actions(pkg: String) {
         if (isCritical(pkg)) return toast("Componente protegido")
