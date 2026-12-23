@@ -57,7 +57,7 @@ class Guard : Service() {
         if (!Shizuku.pingBinder()) return notify("Esperando a Shizuku")
         val recents = shell("dumpsys activity recents")
         val front = shell("dumpsys activity activities | grep ResumedActivity")
-        val services = shell("dumpsys activity services")
+        val services = shell("dumpsys activity services | grep -E 'ServiceRecord|isForeground=true|packageName='")
         val ps = shell("ps -A -o NAME")
         // Si no se puede saber qué está en uso, no se toca nada
         if (!recents.first || !recents.second.contains("RECENT TASKS") || !front.first || !services.first || !ps.first)

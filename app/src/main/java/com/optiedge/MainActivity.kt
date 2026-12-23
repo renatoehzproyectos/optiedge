@@ -18,11 +18,11 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("original", MODE_PRIVATE) }
 
     private lateinit var content: FrameLayout
-    private val accent = 0xFF7C9CFF.toInt()
-    private val cardColor = 0xFF1C1F2A.toInt()
+    private val accent = 0xFF5ED6B3.toInt()
+    private val cardColor = 0xFF18201D.toInt()
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
-    private fun round(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(18).toFloat() }
+    private fun round(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(14).toFloat() }
     private fun text(t: String, size: Float, c: Int = Color.WHITE) =
         TextView(this).apply { text = t; textSize = size; setTextColor(c) }
 
@@ -30,43 +30,117 @@ class MainActivity : Activity() {
         super.onCreate(s)
         content = FrameLayout(this)
         val nav = LinearLayout(this)
-        listOf("🏠 Inicio" to ::home, "⚡ Ajustes" to ::tweaks, "📦 Apps" to ::apps, "📊 RAM" to ::memory).forEach { (t, page) ->
+        listOf(Triple("Inicio", R.drawable.ic_home, ::home), Triple("Ajustes", R.drawable.ic_tune, ::tweaks),
+            Triple("Apps", R.drawable.ic_apps, ::apps), Triple("RAM", R.drawable.ic_memory, ::memory)).forEach { (t, icon, page) ->
             nav.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
-                text = t; isAllCaps = false; setOnClickListener { page() }
+                text = t; isAllCaps = false; setTextColor(Color.WHITE); textSize = 12f
+                setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0); alpha = if (t == "Inicio") 1f else 0.5f
+                setOnClickListener { for (i in 0 until nav.childCount) nav.getChildAt(i).alpha = 0.5f; alpha = 1f; page() }
             }, LinearLayout.LayoutParams(0, dp(64), 1f))
         }
         setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(0xFF10121A.toInt())
+            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(0xFF0F1412.toInt())
             addView(content, LinearLayout.LayoutParams(-1, 0, 1f)); addView(nav)
         })
         home()
+    }
+
+    private var released = false
+
+    // En segundo plano se sueltan las vistas e iconos; al volver se recrea Inicio
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) { content.removeAllViews(); released = true }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (released) { released = false; home() }
     }
 
     private fun page(title: String): LinearLayout {
         val c = column()
         c.addView(text(title, 28f, accent))
         content.removeAllViews()
-        content.addView(ScrollView(this).apply { addView(c) })
+        content.addView(ScrollView(this).apply { addView(c); alpha = 0f; animate().alpha(1f).setDuration(180) })
         return c
     }
 
     private fun card(parent: LinearLayout, title: String, sub: String, f: () -> Unit) {
-        val c = column().apply { background = round(cardColor); setOnClickListener { f() } }
-        c.addView(text(title, 18f)); c.addView(text(sub, 14f, Color.LTGRAY))
-        parent.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        val c = column().apply { if (parent.background == null) background = round(cardColor); setOnClickListener { f() } }
+        c.addView(text(title, 17f).apply {
+            setCompoundDrawablesWithIntrinsicBounds(iconFor(title), 0, 0, 0); compoundDrawablePadding = dp(12)
+        }); c.addView(text(sub, 14f, Color.LTGRAY))
+        parent.addView(c, LinearLayout.LayoutParams(-1, -2).apply { if (parent.background == null) topMargin = dp(12) })
+    }
+
+    private fun iconFor(t: String) = when {
+        "Conectar" in t -> R.drawable.ic_link
+        "Analizar" in t -> R.drawable.ic_search
+        "cachés" in t -> R.drawable.ic_trash
+        "Compilar" in t -> R.drawable.ic_bolt
+        "Guardián" in t && "Excepciones" !in t -> R.drawable.ic_shield
+        "Excepciones" in t -> R.drawable.ic_list
+        "Compactar" in t -> R.drawable.ic_compress
+        "Resolución" in t -> R.drawable.ic_screen
+        "Actualizar" in t -> R.drawable.ic_refresh
+        else -> R.drawable.ic_memory
+    }
+
+    private fun group(parent: LinearLayout, title: String): LinearLayout {
+        parent.addView(text(title, 13f, Color.GRAY).apply { setPadding(dp(4), dp(20), 0, dp(6)) })
+        val g = column().apply { background = round(cardColor); setPadding(0, 0, 0, 0) }
+        parent.addView(g, LinearLayout.LayoutParams(-1, -2))
+        return g
     }
 
     private fun home() {
-        val p = page("OptiEdge")
-        card(p, "🔌 Conectar Shizuku", if (ready()) "Conectado ✅" else "Toca para dar permiso") { connect() }
-        card(p, "🔍 Analizar dispositivo", "Batería, memoria, temperatura y más") { analyze() }
+        val p = page("Resumen")
+        val search = EditText(this).apply {
+            hint = "Buscar herramienta"; isSingleLine = true; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            background = round(cardColor); setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        p.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
+        val info = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        val disk = android.os.StatFs(filesDir.path)
+        val used = 100 - disk.availableBytes * 100 / disk.totalBytes
+        val metrics = LinearLayout(this)
+        listOf("%.1f GB".format(info.availMem / 1073741824.0) to "RAM disponible", "$used %" to "Almacenamiento usado")
+            .forEach { (value, label) ->
+                val m = column()
+                m.addView(text(value, 30f)); m.addView(text(label, 13f, Color.GRAY))
+                metrics.addView(m, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+        p.addView(metrics)
+
+        val tools = group(p, "HERRAMIENTAS")
+        val actions = listOf<Triple<String, String, () -> Unit>>(
+            Triple("Conectar Shizuku", if (ready()) "Conectado" else "Toca para dar permiso", { connect() }),
+            Triple("Analizar dispositivo", "Batería, memoria y temperatura", { analyze() }),
+            Triple("Limpiar cachés", "Libera espacio temporal", { run("pm trim-caches 999G") }),
+            Triple("Compactar RAM", "Comprime procesos sin cerrarlos", { compact() }),
+            Triple("Resolución de juegos", "Renderizar al 70-90 % o restaurar", { games() }))
+        fun show(q: String) {
+            tools.removeAllViews()
+            actions.filter { it.first.contains(q, true) || it.second.contains(q, true) }
+                .forEach { card(tools, it.first, it.second, it.third) }
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = show(s.toString())
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        show("")
     }
 
     private fun tweaks() {
-        val p = page("Ajustes")
+        val root = page("Ajustes")
+        var p = group(root, "PROTECCIÓN")
         val guard = Switch(this).apply {
-            text = "🛡 Guardián: restringir apps cerradas"; setTextColor(Color.WHITE); textSize = 17f
-            background = round(cardColor); setPadding(dp(16), dp(20), dp(16), dp(20))
+            text = "Guardián: restringir apps cerradas"; setTextColor(Color.WHITE); textSize = 17f
+            setPadding(dp(16), dp(20), dp(16), dp(20))
             isChecked = guardPrefs().getBoolean("on", false)
         }
         guard.setOnClickListener {
@@ -82,9 +156,14 @@ class MainActivity : Activity() {
             }
         }
         p.addView(guard)
-        card(p, "✋ Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
-        card(p, "🧹 Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
-        card(p, "🚀 Compilar apps", "Tarda varios minutos y puede calentar el móvil") { compileAll() }
+        card(p, "Compactar RAM", "Comprime procesos sin cerrarlos") { compact() }
+        card(p, "Limitar apps en caché", "Menos RAM a cambio de más recargas") { cacheLimit() }
+        card(p, "Resolución de juegos", "Renderizar al 70-90 % o restaurar") { games() }
+        card(p, "Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
+        p = group(root, "RENDIMIENTO Y MEMORIA")
+        card(p, "Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
+        card(p, "Compilar apps", "Tarda varios minutos y puede calentar el móvil") { compileAll() }
+        p = group(root, "PANTALLA Y BATERÍA")
         tweak(p, "Animaciones rápidas (0.5x)", "global",
             listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale"), "0.5")
         tweak(p, "Forzar 144 Hz (gasta más batería)", "system",
@@ -187,7 +266,7 @@ class MainActivity : Activity() {
 
     // Guarda el valor original para restaurarlo al apagar el interruptor
     private fun tweak(parent: LinearLayout, label: String, ns: String, keys: List<String>, value: String) {
-        val sw = Switch(this).apply { text = label; setTextColor(Color.WHITE); textSize = 17f; background = round(cardColor)
+        val sw = Switch(this).apply { text = label; setTextColor(Color.WHITE); textSize = 17f
             setPadding(dp(16), dp(20), dp(16), dp(20)); isChecked = prefs.getBoolean(label, false) }
         sw.setOnClickListener {
             val on = sw.isChecked
@@ -216,7 +295,7 @@ class MainActivity : Activity() {
                 } else { sw.isChecked = !on; show("Error", out) }
             }
         }
-        parent.addView(sw, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        parent.addView(sw, LinearLayout.LayoutParams(-1, -2))
     }
 
     private val critical = listOf("android", "com.android.systemui", "com.android.settings",
@@ -226,8 +305,12 @@ class MainActivity : Activity() {
         "moe.shizuku", "com.optiedge", "com.android.shell")
 
     // Base comunitaria UAD-ng, descargada al compilar el APK
-    private val uad by lazy { org.json.JSONObject(assets.open("uad.json").bufferedReader().readText()) }
-    private fun removal(p: String) = uad.optJSONObject(p)?.optString("removal") ?: ""
+    // Solo se conserva paquete -> recomendación; el JSON completo se libera
+    private val uad: Map<String, String> by lazy {
+        val json = org.json.JSONObject(assets.open("uad.json").bufferedReader().use { it.readText() })
+        json.keys().asSequence().associateWith { json.getJSONObject(it).optString("removal").intern() }
+    }
+    private fun removal(p: String) = uad[p] ?: ""
 
     // 0 esencial, 1 bloatware conocido, 2 posible bloatware, 3 instalada por ti
     private fun level(a: ApplicationInfo): Int {
@@ -243,14 +326,97 @@ class MainActivity : Activity() {
     }
 
     private fun tag(p: String, level: Int) = when (level) {
-        0 -> "🔒 Esencial"
-        1 -> "🗑 Bloatware conocido"
-        2 -> "🟡 Posible bloatware" + when (removal(p)) {
+        0 -> "Esencial"
+        1 -> "Bloatware conocido"
+        2 -> "Posible bloatware" + when (removal(p)) {
             "Advanced" -> " (puedes perder funciones)"
             "Expert" -> " (riesgo alto)"
             else -> " (sin verificar)"
         }
-        else -> "👤 Instalada por ti"
+        else -> "Instalada por ti"
+    }
+
+    private fun freeMb(): Long {
+        val m = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(m)
+        return m.availMem / 1048576
+    }
+
+    private fun compact() = io({
+        val before = freeMb()
+        val ps = sh("ps -A -o NAME")
+        if (!ps.first) ps else {
+            val list = ps.second.lines().map { it.trim() }.filter { it.matches(Regex("""[a-zA-Z]\w*(\.\w+)+(:\w+)?""")) }.distinct()
+            var ok = 0
+            list.forEachIndexed { i, name ->
+                step(i, list.size, name)
+                if (sh("am compact full $name").first) ok++
+                step(i + 1, list.size, name)
+            }
+            Thread.sleep(3000)
+            true to "Órdenes aceptadas: $ok de ${list.size}\nRAM disponible antes: $before MB\nDespués: ${freeMb()} MB"
+        }
+    }) { ok, out -> show(if (ok) "Resultado" else "Error", out) }
+
+    private fun cacheLimit() {
+        val options = arrayOf("32 apps (moderado)", "16 apps (agresivo)", "Restaurar original")
+        AlertDialog.Builder(this).setTitle("Máximo de apps en caché").setItems(options) { _, i ->
+            io({
+                val key = "cachedLimit"
+                val target = "activity_manager max_cached_processes"
+                if (i == 2) {
+                    val old = prefs.getString(key, null)
+                    if (old == null) false to "No hay cambios guardados" else {
+                        val r = sh(if (old == "null") "device_config delete $target" else "device_config put $target $old")
+                        if (r.first) prefs.edit().remove(key).commit()
+                        r
+                    }
+                } else {
+                    val old = sh("device_config get $target")
+                    if (!old.first) old else {
+                        if (!prefs.contains(key)) prefs.edit().putString(key, old.second).commit()
+                        sh("device_config put $target ${if (i == 0) 32 else 16}")
+                    }
+                }
+            }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
+        }.show()
+    }
+
+    private fun games() {
+        val list = packageManager.getInstalledApplications(0)
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName != packageName }
+            .map { it.packageName to it.loadLabel(packageManager).toString() }.sortedBy { it.second.lowercase() }
+        AlertDialog.Builder(this).setTitle("Elige un juego")
+            .setItems(list.map { it.second }.toTypedArray()) { _, i -> scale(list[i].first) }.show()
+    }
+
+    private fun scale(pkg: String) {
+        val options = arrayOf("90 %", "80 % (recomendado para probar)", "70 %", "Restaurar original")
+        AlertDialog.Builder(this).setTitle("Cierra el juego antes de cambiar").setItems(options) { _, i ->
+            io({
+                val key = "game:$pkg"
+                if (i == 3) {
+                    val old = prefs.getString(key, null)
+                    if (old == null) false to "No hay cambios guardados para este juego"
+                    else {
+                        val r = sh(if (old == "null") "device_config delete game_overlay $pkg"
+                            else "device_config put game_overlay $pkg '$old'")
+                        val m = sh("cmd game mode standard $pkg")
+                        if (r.first) prefs.edit().remove(key).commit()
+                        (r.first && m.first) to "${r.second}\n${m.second}\nRestaurado"
+                    }
+                } else {
+                    val old = sh("device_config get game_overlay $pkg")
+                    if (!old.first) old else {
+                        if (!prefs.contains(key)) prefs.edit().putString(key, old.second).commit()
+                        val factor = listOf("0.9", "0.8", "0.7")[i]
+                        val r = sh("device_config put game_overlay $pkg mode=2,downscaleFactor=$factor")
+                        val m = if (r.first) sh("cmd game mode performance $pkg") else r
+                        m.first to "${m.second}\nAbre el juego y compara. Puede que el sistema o el juego lo ignoren."
+                    }
+                }
+            }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
+        }.show()
     }
 
     private fun chooseExceptions() {
@@ -271,7 +437,7 @@ class MainActivity : Activity() {
         content.removeAllViews()
         val root = column(); content.addView(root)
         root.addView(text("Apps", 28f, accent))
-        val search = EditText(this).apply { hint = "🔍 Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true }
+        val search = EditText(this).apply { hint = "Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true }
         val onlyOff = CheckBox(this).apply { text = "Solo desactivadas"; setTextColor(Color.WHITE) }
         val list = ListView(this)
         val kind = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -294,7 +460,7 @@ class MainActivity : Activity() {
                 val a = shown[i]
                 val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
                 row.addView(ImageView(this@MainActivity).apply { setImageDrawable(a.loadIcon(packageManager)) }, LinearLayout.LayoutParams(dp(40), dp(40)))
-                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (a.enabled) "" else "\n⛔ Desactivada") + "\n" + tag(a.packageName, levels[a.packageName]!!), 14f).apply { setPadding(dp(12), 0, 0, 0) })
+                row.addView(text("${names[a.packageName]}\n${a.packageName}" + (if (a.enabled) "" else "\nDesactivada") + "\n" + tag(a.packageName, levels[a.packageName]!!), 14f).apply { setPadding(dp(12), 0, 0, 0) })
                 return row
             }
         }
@@ -350,8 +516,8 @@ class MainActivity : Activity() {
         val info = ActivityManager.MemoryInfo()
         getSystemService(ActivityManager::class.java).getMemoryInfo(info)
         val gb = 1073741824.0
-        card(p, "🔄 Actualizar lista", "RAM disponible: %.1f de %.1f GB".format(info.availMem / gb, info.totalMem / gb)) { memory() }
-        if (!ready()) { card(p, "🔌 Conectar Shizuku", "Necesario para ver el consumo") { connect() }; return }
+        card(p, "Actualizar lista", "RAM disponible: %.1f de %.1f GB".format(info.availMem / gb, info.totalMem / gb)) { memory() }
+        if (!ready()) { card(p, "Conectar Shizuku", "Necesario para ver el consumo") { connect() }; return }
         io({ sh("dumpsys meminfo") }, measurable = false) { ok, out ->
             val line = Regex("""^\s*([\d,]+)K: (\S+) \(pid""")
             val usage = out.substringAfter("Total PSS by process:").substringBefore("Total ").lines()
