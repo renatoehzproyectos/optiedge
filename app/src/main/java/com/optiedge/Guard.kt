@@ -45,13 +45,30 @@ class Guard : Service() {
                 if (!Shizuku.pingBinder()) return@thread
                 // Restringe las apps cerradas sin esperar al siguiente minuto
                 try { if (active) cycle() } catch (e: Exception) { ErrorLog.add("Guardián: ${e.message}") }
-                val ps = shell("dumpsys activity processes | grep ProcessRecord")
-                Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
-                    .map { it.groupValues[1] }.filter { it != "system" }.distinct()
-                    .forEach { if (active) shell("am compact full $it") }
-                if (active) shell("am compact system")
+                compactApps()
             }
         }
+    }
+
+    private fun compactApps() {
+        val ps = shell("dumpsys activity processes | grep ProcessRecord")
+        Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
+            .map { it.groupValues[1] }.filter { it != "system" }.distinct()
+            .toList().chunked(8).forEach { group ->
+                if (active) shell(group.joinToString(" ") { "am compact full $it &" } + " wait")
+            }
+        if (active) shell("am compact system")
+    }
+
+    // Poca RAM (menos del 35 % libre): compacta, como mucho cada 10 minutos
+    private fun compactIfLow() {
+        val m = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(m)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!Shizuku.pingBinder() || m.availMem * 100 / m.totalMem >= 35) return
+        if (lastCompact != 0L && now - lastCompact < 600_000) return
+        lastCompact = now
+        compactApps()
     }
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -65,9 +82,21 @@ class Guard : Service() {
         }
         if (!active) {
             active = true
+            // Compactación periódica; se relee el intervalo cada segundo
+            thread {
+                var waited = 0
+                while (active) {
+                    try { Thread.sleep(1000) } catch (e: InterruptedException) { }
+                    val every = guardPrefs().getInt("every", 0)
+                    if (every > 0 && ++waited >= every && active && Shizuku.pingBinder()) {
+                        try { compactApps() } catch (e: Exception) { ErrorLog.add("Compactación: ${e.message}") }
+                        waited = 0
+                    }
+                }
+            }
             worker = thread {
                 while (active) {
-                    try { cycle() } catch (e: Exception) { ErrorLog.add("Guardián: ${e.stackTraceToString().take(2000)}"); notify("Error: ${e.message}") }
+                    try { cycle(); if (guardPrefs().getInt("every", 0) == 0) compactIfLow() } catch (e: Exception) { ErrorLog.add("Guardián: ${e.stackTraceToString().take(2000)}"); notify("Error: ${e.message}") }
                     try { Thread.sleep(60_000) } catch (e: InterruptedException) { }
                 }
                 if (!guardPrefs().getBoolean("on", false)) restore()

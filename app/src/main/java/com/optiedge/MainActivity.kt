@@ -174,6 +174,7 @@ class MainActivity : Activity() {
         p.addView(guard)
         card(p, "Compactar RAM", "Comprime procesos sin cerrarlos") { compact() }
         card(p, "Limitar apps en caché", "Menos RAM a cambio de más recargas") { cacheLimit() }
+        card(p, "Compactar cada cierto tiempo", "Requiere el Guardián encendido") { chooseInterval() }
         card(p, "Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
         p = group(root, "RENDIMIENTO Y MEMORIA")
         card(p, "Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
@@ -363,13 +364,16 @@ class MainActivity : Activity() {
         if (!ps.first) ps else {
             val list = Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
                 .map { it.groupValues[1] }.filter { it != "system" }.distinct().toList()
+            // Grupos de 8 en paralelo; dentro de cada app se mantiene el orden
             var ok = 0
-            list.forEachIndexed { i, name ->
-                step(i, list.size, name)
-                // Primero pide soltar cachés; las apps en uso rechazan la petición
-                sh("am send-trim-memory $name COMPLETE")
-                if (sh("am compact full $name").first) ok++
-                step(i + 1, list.size, name)
+            var sent = 0
+            list.chunked(8).forEach { group ->
+                step(sent, list.size, group.first())
+                ok += sh(group.joinToString(" ") {
+                    "(am send-trim-memory $it COMPLETE >/dev/null 2>&1; am compact full $it >/dev/null 2>&1 && echo OK) &"
+                } + " wait").second.lines().count { it == "OK" }
+                sent += group.size
+                step(sent, list.size, group.last())
             }
             // Extras: si el sistema no los admite, quedan en el registro de errores
             step(list.size, list.size, "Compactando procesos del sistema")
@@ -378,10 +382,14 @@ class MainActivity : Activity() {
             val natives = sh("ps -A -o PID,RSS,NAME").second.lines().map { it.trim().split(Regex("\\s+")) }
                 .filter { it.size == 3 && (it[1].toLongOrNull() ?: 0) > 0 && it[2] !in list }
             var nativeOk = 0
-            natives.forEachIndexed { i, p ->
-                step(i, natives.size, p[2])
-                if (sh("am compact native full ${p[0]}").first) nativeOk++
-                step(i + 1, natives.size, p[2])
+            var nativeSent = 0
+            natives.chunked(8).forEach { group ->
+                step(nativeSent, natives.size, group.first()[2])
+                nativeOk += sh(group.joinToString(" ") {
+                    "(am compact native full ${it[0]} >/dev/null 2>&1 && echo OK) &"
+                } + " wait").second.lines().count { it == "OK" }
+                nativeSent += group.size
+                step(nativeSent, natives.size, group.last()[2])
             }
             Thread.sleep(3000)
             true to "Apps aceptadas: $ok de ${list.size}\nNativos aceptados: $nativeOk de ${natives.size}\nRAM disponible antes: $before MB\nDespués: ${freeMb()} MB"
@@ -410,6 +418,29 @@ class MainActivity : Activity() {
                 }
             }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
         }.show()
+    }
+
+    private fun chooseInterval() {
+        val seconds = listOf(0, 15, 30, 60, 120, 300)
+        val names = arrayOf("Automático (poca RAM)", "15 segundos", "30 segundos", "1 minuto", "2 minutos", "5 minutos", "Personalizado")
+        fun save(v: Int) {
+            guardPrefs().edit().putInt("every", v).apply()
+            toast(if (v == 0) "Modo automático" else "Cada $v segundos")
+        }
+        val now = guardPrefs().getInt("every", 0)
+        AlertDialog.Builder(this).setTitle(if (now == 0) "Actual: automático" else "Actual: cada $now s")
+            .setItems(names) { _, i ->
+                if (i < seconds.size) save(seconds[i]) else {
+                    val input = EditText(this).apply {
+                        hint = "Segundos (mínimo 5)"; inputType = InputType.TYPE_CLASS_NUMBER
+                    }
+                    AlertDialog.Builder(this).setTitle("Intervalo en segundos").setView(input)
+                        .setPositiveButton("Guardar") { _, _ ->
+                            val v = input.text.toString().toIntOrNull()
+                            if (v != null && v >= 5) save(v) else toast("Escribe 5 o más")
+                        }.setNegativeButton("Cancelar", null).show()
+                }
+            }.show()
     }
 
     private fun chooseExceptions() {
