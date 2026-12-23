@@ -500,14 +500,26 @@ class MainActivity : Activity() {
 
     private fun actions(pkg: String) {
         if (isCritical(pkg)) return toast("Componente protegido")
-        val options = arrayOf("Detener ahora", "Restringir en segundo plano (puede perder notificaciones)", "Permitir en segundo plano")
-        AlertDialog.Builder(this).setTitle(pkg).setItems(options) { _, i ->
-            run(when (i) {
+        val options = mutableListOf("Detener ahora", "Restringir en segundo plano (puede perder notificaciones)", "Permitir en segundo plano")
+        val updated = try {
+            packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
+        } catch (e: PackageManager.NameNotFoundException) { false }
+        if (updated) options.add("Desinstalar actualizaciones (volver a la versión de fábrica)")
+        AlertDialog.Builder(this).setTitle(pkg).setItems(options.toTypedArray()) { _, i ->
+            if (i == 3) uninstallUpdates(pkg)
+            else run(when (i) {
                 0 -> "am force-stop $pkg"
                 1 -> "cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore"
                 else -> "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow"
             })
         }.show()
+    }
+
+    private fun uninstallUpdates(pkg: String) {
+        AlertDialog.Builder(this).setTitle("¿Volver a la versión de fábrica?")
+            .setMessage("$pkg\n\nSe pueden borrar todos los datos de la app. Play Store podría volver a actualizarla.")
+            .setPositiveButton("Desinstalar actualizaciones") { _, _ -> run("pm uninstall-system-updates $pkg") }
+            .setNegativeButton("Cancelar", null).show()
     }
 
     private fun memory() {
