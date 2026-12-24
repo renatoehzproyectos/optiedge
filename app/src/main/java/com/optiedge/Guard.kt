@@ -167,6 +167,20 @@ class Guard : Service() {
         restore()
         notify("Detenidas en la última revisión: $stopped")
     }
+    // Devuelve el segundo plano a las apps que versiones anteriores restringieron
+    private fun restore() {
+        val pending = guardPrefs().getStringSet("restricted", emptySet())!!
+        if (pending.isEmpty()) return
+        val left = pending.filterNot { shell("cmd appops set $it RUN_ANY_IN_BACKGROUND allow").first }.toSet()
+        guardPrefs().edit().putStringSet("restricted", left).commit()
+    }
+
+    override fun onDestroy() {
+        if (listening) unregisterReceiver(screenOff)
+        active = false; worker?.interrupt()
+        super.onDestroy()
+    }
+}
 
 class Boot : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
