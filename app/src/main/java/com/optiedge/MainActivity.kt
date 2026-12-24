@@ -508,6 +508,103 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    // Solo apps instaladas por ti; nunca OptiEdge, Shizuku ni el teclado o inicio en uso
+    private fun batch() {
+        content.removeAllViews()
+        val root = column(); content.addView(root)
+        root.addView(text("Selección", 28f, accent))
+        val apps = packageManager.getInstalledApplications(0)
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && !isCritical(it.packageName) }
+            .map { it.packageName to it.loadLabel(packageManager).toString() }.sortedBy { it.second.lowercase() }
+        val list = ListView(this).apply {
+            choiceMode = ListView.CHOICE_MODE_MULTIPLE
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_multiple_choice, apps.map { it.second })
+        }
+        fun selected() = apps.indices.filter { list.isItemChecked(it) }.map { apps[it] }
+        fun button(t: String, f: () -> Unit) = root.addView(Button(this).apply { text = t; setOnClickListener { f() } })
+        button("Seleccionar todas / ninguna") {
+            val all = list.checkedItemCount < apps.size
+            apps.indices.forEach { list.setItemChecked(it, all) }
+        }
+        fun ask(title: String, work: (List<String>) -> Unit) {
+            val s = selected()
+            if (s.isEmpty()) return toast("Selecciona al menos una app")
+            AlertDialog.Builder(this).setTitle("$title (${s.size})")
+                .setMessage(s.joinToString("\n") { it.second })
+                .setPositiveButton("Continuar") { _, _ -> work(s.map { it.first }) }
+                .setNegativeButton("Cancelar", null).show()
+        }
+        button("Reiniciar") { ask("Cerrar y volver a abrir") { restartApps(it) } }
+        button("Borrar temporales") { ask("Borrar cachés") { cleanApps(it) } }
+        button("Desinstalar seleccionadas") { ask("Desinstalar y borrar sus datos") { removeApps(it) } }
+        button("Buscar restos de apps borradas") { leftovers() }
+        root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun clearCache(p: String) =
+        sh("pm clear --cache-only $p; rm -rf /sdcard/Android/data/$p/cache /sdcard/Android/data/$p/code_cache")
+
+    private fun restartApps(pkgs: List<String>) = io({
+        var ok = 0
+        pkgs.forEachIndexed { i, p ->
+            step(i, pkgs.size, p)
+            sh("am force-stop $p")
+            if (sh("monkey -p $p -c android.intent.category.LAUNCHER 1").first) ok++
+            Thread.sleep(1000)
+        }
+        step(pkgs.size, pkgs.size, "Terminado")
+        true to "Reabiertas $ok de ${pkgs.size}"
+    }) { _, out -> show("Reinicio", out) }
+
+    private fun cleanApps(pkgs: List<String>) = io({
+        var ok = 0
+        pkgs.forEachIndexed { i, p ->
+            step(i, pkgs.size, p)
+            if (clearCache(p).first) ok++
+        }
+        step(pkgs.size, pkgs.size, "Terminado")
+        true to "Sin errores en $ok de ${pkgs.size}. Los fallos quedan en el registro."
+    }) { _, out -> show("Temporales", out) }
+
+    private fun removeApps(pkgs: List<String>) = io({
+        val total = pkgs.size * 3 + 1
+        var done = 0
+        pkgs.forEach { step(done++, total, "Deteniendo $it"); sh("am force-stop $it") }
+        pkgs.forEach { step(done++, total, "Borrando caché de $it"); clearCache(it) }
+        step(done++, total, "Liberando espacio"); sh("pm trim-caches 999G")
+        val failed = mutableListOf<String>()
+        pkgs.forEach {
+            step(done++, total, "Desinstalando $it")
+            if ("Success" in sh("pm uninstall $it").second) sh("rm -rf /sdcard/Android/data/$it /sdcard/Android/obb/$it")
+            else failed.add(it)
+        }
+        step(total, total, "Terminado")
+        true to "Desinstaladas: ${pkgs.size - failed.size}" + if (failed.isEmpty()) "" else "\nNo se pudo: ${failed.joinToString()}"
+    }) { _, out -> batch(); show("Resultado", out) }
+
+    // Carpetas con nombre de paquete que ya no corresponde a ninguna app
+    private fun leftovers() {
+        var found = listOf<String>()
+        io({
+            val known = sh("pm list packages -u")
+            if (!known.first || "package:com.android.shell" !in known.second) false to "No se pudo leer la lista de apps"
+            else {
+                val names = known.second.lines().map { it.removePrefix("package:").trim() }.toSet()
+                found = sh("ls -d /sdcard/Android/data/* /sdcard/Android/obb/*").second.lines().filter {
+                    val n = it.substringAfterLast('/')
+                    it.startsWith("/sdcard/Android/") && n.matches(Regex("[A-Za-z]\\w*(\\.\\w+)+")) && n !in names
+                }
+                true to ""
+            }
+        }, measurable = false) { ok, out ->
+            if (!ok) show("Error", out)
+            else if (found.isEmpty()) show("Restos", "No se encontraron carpetas huérfanas")
+            else AlertDialog.Builder(this).setTitle("¿Borrar ${found.size} carpetas?").setMessage(found.joinToString("\n"))
+                .setPositiveButton("Borrar") { _, _ -> run("rm -rf " + found.joinToString(" ")) }
+                .setNegativeButton("Cancelar", null).show()
+        }
+    }
+
     private fun chooseExceptions() {
         val list = packageManager.getInstalledApplications(0)
             .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName != packageName }
@@ -526,6 +623,7 @@ class MainActivity : Activity() {
         content.removeAllViews()
         val root = column(); content.addView(root)
         root.addView(text("Apps", 28f, accent))
+        root.addView(Button(this).apply { text = "Gestionar varias apps"; setOnClickListener { batch() } })
         val search = EditText(this).apply { hint = "Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true }
         val onlyOff = CheckBox(this).apply { text = "Solo desactivadas"; setTextColor(Color.WHITE) }
         val list = ListView(this)
