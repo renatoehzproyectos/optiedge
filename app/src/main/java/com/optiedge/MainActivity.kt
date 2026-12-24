@@ -18,13 +18,36 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("original", MODE_PRIVATE) }
 
     private lateinit var content: FrameLayout
-    private val accent = 0xFF5ED6B3.toInt()
-    private val cardColor = 0xFF18201D.toInt()
+    private val accent = 0xFFA9C7FF.toInt()
+    private val cardColor = 0xFF1C1C21.toInt()
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
-    private fun round(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(14).toFloat() }
+    private fun round(c: Int): android.graphics.drawable.Drawable {
+        fun shape(vararg colors: Int) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(22).toFloat() }
+        val rim = shape(0x38FFFFFF, 0x0AFFFFFF)
+        val body = shape(0xFF222228.toInt(), 0xFF19191E.toInt())
+        val layers = android.graphics.drawable.LayerDrawable(arrayOf(rim, body)).apply { setLayerInset(1, 2, 2, 2, 2) }
+        return android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22FFFFFF), layers, shape(c, c))
+    }
+
+    // Fondo con luz cenital y grano mate
+    private fun backdrop(): android.graphics.drawable.Drawable {
+        val random = java.util.Random(7)
+        val pixels = IntArray(96 * 96) { Color.argb(random.nextInt(9), 255, 255, 255) }
+        val grain = android.graphics.drawable.BitmapDrawable(resources,
+            android.graphics.Bitmap.createBitmap(pixels, 96, 96, android.graphics.Bitmap.Config.ARGB_8888))
+        grain.setTileModeXY(android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+        val light = GradientDrawable().apply {
+            gradientType = GradientDrawable.RADIAL_GRADIENT; gradientRadius = dp(420).toFloat()
+            setGradientCenter(0.2f, 0f); colors = intArrayOf(0xFF26304A.toInt(), 0xFF0C0C0F.toInt())
+        }
+        return android.graphics.drawable.LayerDrawable(arrayOf(light, grain))
+    }
     private fun text(t: String, size: Float, c: Int = Color.WHITE) =
-        TextView(this).apply { text = t; textSize = size; setTextColor(c) }
+        TextView(this).apply {
+            text = t; textSize = size; setTextColor(c); letterSpacing = if (size >= 28f) -0.02f else 0f
+            if (size >= 17f) typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -40,8 +63,10 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, dp(64), 1f))
         }
         setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(0xFF0F1412.toInt())
-            addView(content, LinearLayout.LayoutParams(-1, 0, 1f)); addView(nav)
+            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; background = backdrop()
+            addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+            nav.background = round(cardColor); nav.elevation = dp(12).toFloat(); nav.setPadding(dp(6), dp(4), dp(6), dp(4))
+            addView(nav, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(6), dp(16), dp(10)) })
         })
         home()
     }
@@ -61,7 +86,7 @@ class MainActivity : Activity() {
 
     private fun page(title: String): LinearLayout {
         val c = column()
-        c.addView(text(title, 28f, accent))
+        c.addView(text(title, 34f, Color.WHITE))
         content.removeAllViews()
         content.addView(ScrollView(this).apply { addView(c); alpha = 0f; animate().alpha(1f).setDuration(180) })
         return c
@@ -104,7 +129,11 @@ class MainActivity : Activity() {
 
     private fun group(parent: LinearLayout, title: String): LinearLayout {
         parent.addView(text(title, 13f, Color.GRAY).apply { setPadding(dp(4), dp(20), 0, dp(6)) })
-        val g = column().apply { background = round(cardColor); setPadding(0, 0, 0, 0) }
+        val g = column().apply {
+            background = round(cardColor); setPadding(0, 0, 0, 0); elevation = dp(8).toFloat()
+            dividerDrawable = android.graphics.drawable.InsetDrawable(GradientDrawable().apply { setColor(0x18FFFFFF); setSize(0, 2) }, dp(52), 0, 0, 0)
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        }
         parent.addView(g, LinearLayout.LayoutParams(-1, -2))
         return g
     }
@@ -128,8 +157,9 @@ class MainActivity : Activity() {
         listOf("%.1f GB".format(info.availMem / 1073741824.0) to "RAM disponible", "$used %" to "Almacenamiento usado")
             .forEach { (value, label) ->
                 val m = column()
+                m.background = round(cardColor); m.elevation = dp(8).toFloat()
                 m.addView(text(value, 30f)); m.addView(text(label, 13f, Color.GRAY))
-                metrics.addView(m, LinearLayout.LayoutParams(0, -2, 1f))
+                metrics.addView(m, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(14), dp(4), 0) })
             }
         p.addView(metrics)
 
@@ -512,7 +542,7 @@ class MainActivity : Activity() {
     private fun batch() {
         content.removeAllViews()
         val root = column(); content.addView(root)
-        root.addView(text("Selección", 28f, accent))
+        root.addView(text("Selección", 34f, Color.WHITE))
         val apps = packageManager.getInstalledApplications(0)
             .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && !isCritical(it.packageName) }
             .map { it.packageName to it.loadLabel(packageManager).toString() }.sortedBy { it.second.lowercase() }
@@ -534,7 +564,6 @@ class MainActivity : Activity() {
                 .setPositiveButton("Continuar") { _, _ -> work(s.map { it.first }) }
                 .setNegativeButton("Cancelar", null).show()
         }
-        button("Reiniciar") { ask("Cerrar y volver a abrir") { restartApps(it) } }
         button("Borrar temporales") { ask("Borrar cachés") { cleanApps(it) } }
         button("Desinstalar seleccionadas") { ask("Desinstalar y borrar sus datos") { removeApps(it) } }
         button("Buscar restos de apps borradas") { leftovers() }
@@ -542,19 +571,7 @@ class MainActivity : Activity() {
     }
 
     private fun clearCache(p: String) =
-        sh("pm clear --cache-only $p; rm -rf /sdcard/Android/data/$p/cache /sdcard/Android/data/$p/code_cache")
-
-    private fun restartApps(pkgs: List<String>) = io({
-        var ok = 0
-        pkgs.forEachIndexed { i, p ->
-            step(i, pkgs.size, p)
-            sh("am force-stop $p")
-            if (sh("monkey -p $p -c android.intent.category.LAUNCHER 1").first) ok++
-            Thread.sleep(1000)
-        }
-        step(pkgs.size, pkgs.size, "Terminado")
-        true to "Reabiertas $ok de ${pkgs.size}"
-    }) { _, out -> show("Reinicio", out) }
+        sh("timeout 15 pm clear --cache-only $p; timeout 20 rm -rf /sdcard/Android/data/$p/cache /sdcard/Android/data/$p/code_cache")
 
     private fun cleanApps(pkgs: List<String>) = io({
         var ok = 0
@@ -571,7 +588,7 @@ class MainActivity : Activity() {
         var done = 0
         pkgs.forEach { step(done++, total, "Deteniendo $it"); sh("am force-stop $it") }
         pkgs.forEach { step(done++, total, "Borrando caché de $it"); clearCache(it) }
-        step(done++, total, "Liberando espacio"); sh("pm trim-caches 999G")
+        step(done++, total, "Liberando espacio"); sh("timeout 60 pm trim-caches 999G")
         val failed = mutableListOf<String>()
         pkgs.forEach {
             step(done++, total, "Desinstalando $it")
@@ -622,7 +639,7 @@ class MainActivity : Activity() {
     private fun apps() {
         content.removeAllViews()
         val root = column(); content.addView(root)
-        root.addView(text("Apps", 28f, accent))
+        root.addView(text("Apps", 34f, Color.WHITE))
         root.addView(Button(this).apply { text = "Gestionar varias apps"; setOnClickListener { batch() } })
         val search = EditText(this).apply { hint = "Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true }
         val onlyOff = CheckBox(this).apply { text = "Solo desactivadas"; setTextColor(Color.WHITE) }

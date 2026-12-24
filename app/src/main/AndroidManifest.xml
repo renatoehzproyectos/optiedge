@@ -5,7 +5,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-  <application android:label="OptiEdge" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+  <application android:label="OptiEdge" android:theme="@style/App">
     <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|uiMode|keyboardHidden">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
