@@ -216,7 +216,22 @@ class MainActivity : Activity() {
     }
 
     private fun tweaks(root: LinearLayout) {
-        var p = group(root, "PROTECCIÓN")
+        var p = group(root, "OPTIMANAGE")
+        val manage = Switch(this).apply {
+            text = "OptiManage (máximo, cada 5 s)"; setTextColor(Color.WHITE); textSize = 18f
+            setPadding(dp(16), dp(20), dp(16), dp(20)); isChecked = guardPrefs().getBoolean("manage", false)
+        }
+        manage.setOnClickListener {
+            if (!manage.isChecked) setManage(false)
+            else if (!ready()) { manage.isChecked = false; toast("Conecta Shizuku primero") }
+            else AlertDialog.Builder(this).setTitle("¿Activar OptiManage?")
+                .setMessage("Forzará la detención de apps cerradas, incluidas apps del sistema. Las detenidas no enviarán avisos, mensajes ni alarmas hasta que las abras. Gasta más batería. Revisa antes las Excepciones.")
+                .setPositiveButton("Activar") { _, _ -> setManage(true) }
+                .setNegativeButton("Cancelar") { _, _ -> manage.isChecked = false }
+                .setOnCancelListener { manage.isChecked = false }.show()
+        }
+        p.addView(manage)
+        p = group(root, "PROTECCIÓN")
         val guard = Switch(this).apply {
             text = "Guardián: restringir apps cerradas"; setTextColor(Color.WHITE); textSize = 17f
             setPadding(dp(16), dp(20), dp(16), dp(20))
@@ -460,7 +475,7 @@ class MainActivity : Activity() {
     }) { ok, out -> show(if (ok) "Resultado" else "Error", out) }
 
     private fun cacheLimit() {
-        val options = arrayOf("32 apps (moderado)", "16 apps (agresivo)", "Restaurar original")
+        val options = arrayOf("32 apps (moderado)", "16 apps (agresivo)", "Restaurar original", "1 (mínimo)")
         AlertDialog.Builder(this).setTitle("Máximo de apps en caché").setItems(options) { _, i ->
             io({
                 val key = "cachedLimit"
@@ -476,11 +491,41 @@ class MainActivity : Activity() {
                     val old = sh("device_config get $target")
                     if (!old.first) old else {
                         if (!prefs.contains(key)) prefs.edit().putString(key, old.second).commit()
-                        sh("device_config put $target ${if (i == 0) 32 else 16}")
+                        sh("device_config put $target ${if (i == 0) 32 else if (i == 1) 16 else 1}")
                     }
                 }
             }, measurable = false) { ok, out -> show(if (ok) "Listo" else "Error", out) }
         }.show()
+    }
+
+    private fun setManage(on: Boolean) {
+        val g = guardPrefs()
+        val target = "activity_manager max_cached_processes"
+        io({
+            if (on) {
+                if (!prefs.contains("cachedLimit")) {
+                    val old = sh("device_config get $target")
+                    if (old.first) prefs.edit().putString("cachedLimit", old.second).commit()
+                }
+                g.edit().putBoolean("wasOn", g.getBoolean("on", false)).putInt("wasEvery", g.getInt("every", 0))
+                    .putBoolean("manage", true).putBoolean("on", true).putInt("every", 5).commit()
+                sh("cmd deviceidle whitelist +$packageName")
+                sh("device_config put $target 1")
+            } else {
+                g.edit().putBoolean("manage", false).putBoolean("on", g.getBoolean("wasOn", false))
+                    .putInt("every", g.getInt("wasEvery", 0)).commit()
+                val old = prefs.getString("cachedLimit", "null")
+                val r = sh(if (old == "null") "device_config delete $target" else "device_config put $target $old")
+                if (r.first) prefs.edit().remove("cachedLimit").commit()
+                r
+            }
+        }, measurable = false) { ok, out ->
+            val intent = Intent(this, Guard::class.java)
+            stopService(intent)
+            if (g.getBoolean("on", false)) content.postDelayed({ startForegroundService(intent) }, 500)
+            home()
+            if (!ok) show("Error", out)
+        }
     }
 
     private fun compressorStatus() {

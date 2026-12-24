@@ -52,16 +52,20 @@ class Guard : Service() {
         }
     }
 
+    // Apps, sistema y procesos nativos, en grupos de 16
     private fun compactApps() {
         val start = android.os.SystemClock.elapsedRealtime()
+        val apps = Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""")
+            .findAll(shell("dumpsys activity processes | grep ProcessRecord").second)
+            .map { it.groupValues[1] }.filter { it != "system" }.distinct().toList()
+        val natives = shell("ps -A -o PID,RSS,NAME").second.lines().map { it.trim().split(Regex("\\s+")) }
+            .filter { it.size == 3 && (it[1].toLongOrNull() ?: 0) > 0 && it[2] !in apps }.map { it[0] }
+        val commands = apps.map { "am compact full $it" } + natives.map { "am compact native full $it" }
         var accepted = 0
-        val ps = shell("dumpsys activity processes | grep ProcessRecord")
-        Regex("""ProcessRecord\{\w+ \d+:([^/\s}]+)/""").findAll(ps.second)
-            .map { it.groupValues[1] }.filter { it != "system" }.distinct()
-            .toList().chunked(8).forEach { group ->
-                if (active) accepted += shell(group.joinToString(" ") { "am compact full $it >/dev/null 2>&1 && echo OK &" } + " wait")
-                    .second.lines().count { it == "OK" }
-            }
+        commands.chunked(16).forEach { group ->
+            if (active) accepted += shell(group.joinToString(" ") { "$it >/dev/null 2>&1 && echo OK &" } + " wait")
+                .second.lines().count { it == "OK" }
+        }
         if (active) shell("am compact system")
         guardPrefs().edit().putLong("lastRun", System.currentTimeMillis()).putInt("lastCount", accepted)
             .putLong("lastMs", android.os.SystemClock.elapsedRealtime() - start)
@@ -105,7 +109,7 @@ class Guard : Service() {
             worker = thread {
                 while (active) {
                     try { cycle(); if (guardPrefs().getInt("every", 0) == 0) compactIfLow() } catch (e: Exception) { ErrorLog.add("Guardián: ${e.stackTraceToString().take(2000)}"); notify("Error: ${e.message}") }
-                    try { Thread.sleep(60_000) } catch (e: InterruptedException) { }
+                    try { Thread.sleep(if (guardPrefs().getBoolean("manage", false)) 5_000L else 60_000L) } catch (e: InterruptedException) { }
                 }
                 if (!guardPrefs().getBoolean("on", false)) restore()
             }
@@ -122,60 +126,47 @@ class Guard : Service() {
 
     private fun notify(t: String) = getSystemService(NotificationManager::class.java).notify(1, note(t))
 
+    // Detiene todo paquete en ejecución que esté cerrado, salvo lo imprescindible
     @Synchronized private fun cycle() {
         if (!Shizuku.pingBinder()) return notify("Esperando a Shizuku")
+        if (guardPrefs().getBoolean("manage", false)) shell("device_config put activity_manager max_cached_processes 1")
         val recents = shell("dumpsys activity recents")
         val front = shell("dumpsys activity activities | grep ResumedActivity")
         val services = shell("dumpsys activity services | grep -E 'ServiceRecord|isForeground=true|packageName='")
         val ps = shell("ps -A -o NAME")
-        // Si no se puede saber qué está en uso, no se toca nada
         if (!recents.first || !recents.second.contains("RECENT TASKS") || !front.first || !services.first || !ps.first)
             return notify("No se pudo leer el estado; sin cambios")
-
         val open = Regex("""(?:A=\d+:|realActivity=\{?|cmp=)([\w.]+)""")
             .findAll(recents.second).map { it.groupValues[1] }.toMutableSet()
         Regex(""" ([\w.]+)/""").findAll(front.second).forEach { open.add(it.groupValues[1]) }
-        // Apps con servicio visible (música, navegación, descargas)
         services.second.split("* ServiceRecord").filter { "isForeground=true" in it }.forEach { block ->
             Regex("""packageName=([\w.]+)""").find(block)?.let { open.add(it.groupValues[1]) }
         }
-        // El teclado activo nunca se restringe
-        android.provider.Settings.Secure.getString(contentResolver, "default_input_method")
-            ?.let { open.add(it.substringBefore('/')) }
+        // Teclado, inicio, accesibilidad y lectores de notificaciones en uso
+        listOf("default_input_method", "enabled_accessibility_services", "enabled_notification_listeners").forEach { key ->
+            android.provider.Settings.Secure.getString(contentResolver, key)?.split(':')
+                ?.forEach { open.add(it.substringBefore('/')) }
+        }
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            ?.activityInfo?.let { open.add(it.packageName) }
         val running = ps.second.lines().map { it.trim().substringBefore(':') }.toSet()
-        val skip = exceptions() + packageName
-        val mine = guardPrefs().getStringSet("restricted", emptySet())!!.toMutableSet()
-
+        val essential = listOf("android", "com.android.systemui", "com.android.settings", "com.android.shell",
+            "com.android.phone", "com.android.providers.", "com.android.bluetooth", "com.android.nfc",
+            "com.android.networkstack", "com.android.deskclock", "com.google.android.deskclock",
+            "com.google.android.gms", "com.google.android.gsf", "com.google.android.permissioncontroller",
+            "com.google.android.webview", "com.google.android.networkstack", "com.qualcomm", "com.qti",
+            "moe.shizuku", packageName)
+        val skip = exceptions()
+        var stopped = 0
         for (app in packageManager.getInstalledApplications(0)) {
             val p = app.packageName
-            if (app.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
-            if (p in open || p in skip) {
-                if (p in mine && shell("cmd appops set $p RUN_ANY_IN_BACKGROUND allow").first) mine.remove(p)
-            } else if (p in running) {
-                if (p !in mine) {
-                    val mode = shell("cmd appops get $p RUN_ANY_IN_BACKGROUND")
-                    // Si ya la restringiste a mano, se respeta
-                    if (mode.first && "ignore" !in mode.second &&
-                        shell("cmd appops set $p RUN_ANY_IN_BACKGROUND ignore").first) mine.add(p)
-                }
-                shell("am kill $p")
-            }
+            if (p !in running || p in open || p in skip || app.uid % 100000 < 10000) continue
+            if (essential.any { p == it || (it != "android" && p.startsWith(it)) }) continue
+            if (shell("am force-stop $p").first) stopped++
         }
-        guardPrefs().edit().putStringSet("restricted", mine).commit()
-        notify("Apps restringidas: ${mine.size}")
+        restore()
+        notify("Detenidas en la última revisión: $stopped")
     }
-
-    private fun restore() {
-        val left = guardPrefs().getStringSet("restricted", emptySet())!!
-            .filterNot { shell("cmd appops set $it RUN_ANY_IN_BACKGROUND allow").first }.toSet()
-        guardPrefs().edit().putStringSet("restricted", left).commit()
-    }
-
-    override fun onDestroy() {
-        if (listening) unregisterReceiver(screenOff)
-        active = false; worker?.interrupt()
-    }
-}
 
 class Boot : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
