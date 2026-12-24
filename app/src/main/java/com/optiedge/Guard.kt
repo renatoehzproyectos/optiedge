@@ -12,8 +12,10 @@ fun shell(cmd: String): Pair<Boolean, String> = try {
         Array<String>::class.java, Array<String>::class.java, String::class.java)
     m.isAccessible = true
     val p = m.invoke(null, arrayOf("sh", "-c", "($cmd) 2>&1"), null, null) as Process
-    val out = p.inputStream.bufferedReader().readText().trim()
-    val code = p.waitFor()
+    var out = ""
+    val reader = thread { out = try { p.inputStream.bufferedReader().readText().trim() } catch (e: Exception) { "" } }
+    reader.join(90_000)
+    val code = if (reader.isAlive) { p.destroy(); out = "Sin respuesta en 90 s"; -1 } else p.waitFor()
     if (code != 0) ErrorLog.add("$cmd -> código $code\n${out.take(1000)}")
     (code == 0) to out
 } catch (e: Exception) {

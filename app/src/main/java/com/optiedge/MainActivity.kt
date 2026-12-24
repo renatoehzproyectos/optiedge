@@ -571,7 +571,8 @@ class MainActivity : Activity() {
     }
 
     private fun clearCache(p: String) =
-        sh("timeout 15 pm clear --cache-only $p; timeout 20 rm -rf /sdcard/Android/data/$p/cache /sdcard/Android/data/$p/code_cache")
+        // pm borra la caché pero puede no responder: se lanza sin esperarlo
+        sh("pm clear --cache-only $p </dev/null >/dev/null 2>&1 & timeout 20 rm -rf /sdcard/Android/data/$p/cache /sdcard/Android/data/$p/code_cache </dev/null >/dev/null 2>&1; sleep 2")
 
     private fun cleanApps(pkgs: List<String>) = io({
         var ok = 0
@@ -588,7 +589,7 @@ class MainActivity : Activity() {
         var done = 0
         pkgs.forEach { step(done++, total, "Deteniendo $it"); sh("am force-stop $it") }
         pkgs.forEach { step(done++, total, "Borrando caché de $it"); clearCache(it) }
-        step(done++, total, "Liberando espacio"); sh("timeout 60 pm trim-caches 999G")
+        step(done++, total, "Liberando espacio"); sh("pm trim-caches 999G </dev/null >/dev/null 2>&1 & sleep 3")
         val failed = mutableListOf<String>()
         pkgs.forEach {
             step(done++, total, "Desinstalando $it")
