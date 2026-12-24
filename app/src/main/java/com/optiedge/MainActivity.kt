@@ -18,15 +18,16 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("original", MODE_PRIVATE) }
 
     private lateinit var content: FrameLayout
-    private val accent = 0xFFA9C7FF.toInt()
+    private val muted = 0xFF8A8F98.toInt()
+    private val accent = 0xFF9DA8FF.toInt()
     private val cardColor = 0xFF1C1C21.toInt()
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
     private fun round(c: Int): android.graphics.drawable.Drawable {
-        fun shape(vararg colors: Int) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(22).toFloat() }
-        val rim = shape(0x38FFFFFF, 0x0AFFFFFF)
-        val body = shape(0xFF222228.toInt(), 0xFF19191E.toInt())
-        val layers = android.graphics.drawable.LayerDrawable(arrayOf(rim, body)).apply { setLayerInset(1, 2, 2, 2, 2) }
+        fun shape(vararg colors: Int) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(18).toFloat() }
+        val rim = shape(0x24FFFFFF, 0x10FFFFFF)
+        val body = shape(0xFF151619.toInt(), 0xFF121316.toInt())
+        val layers = android.graphics.drawable.LayerDrawable(arrayOf(rim, body)).apply { setLayerInset(1, 1, 1, 1, 1) }
         return android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22FFFFFF), layers, shape(c, c))
     }
 
@@ -39,7 +40,7 @@ class MainActivity : Activity() {
         grain.setTileModeXY(android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
         val light = GradientDrawable().apply {
             gradientType = GradientDrawable.RADIAL_GRADIENT; gradientRadius = dp(420).toFloat()
-            setGradientCenter(0.2f, 0f); colors = intArrayOf(0xFF26304A.toInt(), 0xFF0C0C0F.toInt())
+            setGradientCenter(0.2f, 0f); colors = intArrayOf(0xFF171A2B.toInt(), 0xFF08090A.toInt())
         }
         return android.graphics.drawable.LayerDrawable(arrayOf(light, grain))
     }
@@ -54,11 +55,11 @@ class MainActivity : Activity() {
         ErrorLog.init(this)
         content = FrameLayout(this)
         val nav = LinearLayout(this)
-        listOf(Triple("Inicio", R.drawable.ic_home, ::home), Triple("Ajustes", R.drawable.ic_tune, ::tweaks),
+        listOf(Triple("Opti", R.drawable.ic_bolt, ::home),
             Triple("Apps", R.drawable.ic_apps, ::apps), Triple("RAM", R.drawable.ic_memory, ::memory)).forEach { (t, icon, page) ->
             nav.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
                 text = t; isAllCaps = false; setTextColor(Color.WHITE); textSize = 12f
-                setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0); alpha = if (t == "Inicio") 1f else 0.5f
+                setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0); alpha = if (t == "Opti") 1f else 0.5f
                 setOnClickListener { for (i in 0 until nav.childCount) nav.getChildAt(i).alpha = 0.5f; alpha = 1f; page() }
             }, LinearLayout.LayoutParams(0, dp(64), 1f))
         }
@@ -94,9 +95,15 @@ class MainActivity : Activity() {
 
     private fun card(parent: LinearLayout, title: String, sub: String, f: () -> Unit) {
         val c = column().apply { if (parent.background == null) background = round(cardColor); setOnClickListener { f() } }
-        c.addView(text(title, 17f).apply {
+        c.setOnTouchListener { v, e ->
+            val down = e.action == MotionEvent.ACTION_DOWN
+            if (down || e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL)
+                v.animate().scaleX(if (down) 0.975f else 1f).scaleY(if (down) 0.975f else 1f).setDuration(110).start()
+            false
+        }
+        c.addView(text(title, 16f).apply {
             setCompoundDrawablesWithIntrinsicBounds(iconFor(title), 0, 0, 0); compoundDrawablePadding = dp(12)
-        }); c.addView(text(sub, 14f, Color.LTGRAY))
+        }); c.addView(text(sub, 14f, muted))
         parent.addView(c, LinearLayout.LayoutParams(-1, -2).apply { if (parent.background == null) topMargin = dp(12) })
     }
 
@@ -122,15 +129,38 @@ class MainActivity : Activity() {
             toast("Copiado")
         }
         card(p, "Borrar registro", "Empezar de cero") { ErrorLog.clear(); errorLog() }
-        p.addView(text(log.ifEmpty { "Sin errores registrados" }, 12f, Color.LTGRAY).apply {
+        p.addView(text(log.ifEmpty { "Sin errores registrados" }, 12f, muted).apply {
             setTextIsSelectable(true); setPadding(0, dp(16), 0, 0)
         })
     }
 
+    // Arco animado con el porcentaje de RAM en uso
+    private fun gauge(percent: Int) = object : View(this) {
+        private var shown = 0f
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            android.animation.ValueAnimator.ofFloat(0f, percent.toFloat()).apply {
+                duration = 900; interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener { shown = it.animatedValue as Float; invalidate() }
+            }.start()
+        }
+        override fun onDraw(c: android.graphics.Canvas) {
+            val r = height / 2f - dp(14); val x = width / 2f; val y = height / 2f
+            paint.style = android.graphics.Paint.Style.STROKE; paint.strokeWidth = dp(10).toFloat()
+            paint.strokeCap = android.graphics.Paint.Cap.ROUND
+            paint.color = 0x18FFFFFF; c.drawArc(x - r, y - r, x + r, y + r, 135f, 270f, false, paint)
+            paint.color = accent; c.drawArc(x - r, y - r, x + r, y + r, 135f, 2.7f * shown, false, paint)
+            paint.style = android.graphics.Paint.Style.FILL; paint.textAlign = android.graphics.Paint.Align.CENTER
+            paint.color = Color.WHITE; paint.textSize = dp(46).toFloat(); c.drawText("${shown.toInt()}%", x, y + dp(12), paint)
+            paint.color = muted; paint.textSize = dp(13).toFloat(); c.drawText("RAM en uso", x, y + dp(36), paint)
+        }
+    }
+
     private fun group(parent: LinearLayout, title: String): LinearLayout {
-        parent.addView(text(title, 13f, Color.GRAY).apply { setPadding(dp(4), dp(20), 0, dp(6)) })
+        parent.addView(text(title, 11f, muted).apply { letterSpacing = 0.12f; setPadding(dp(4), dp(20), 0, dp(6)) })
         val g = column().apply {
-            background = round(cardColor); setPadding(0, 0, 0, 0); elevation = dp(8).toFloat()
+            background = round(cardColor); setPadding(0, 0, 0, 0); elevation = 0f
             dividerDrawable = android.graphics.drawable.InsetDrawable(GradientDrawable().apply { setColor(0x18FFFFFF); setSize(0, 2) }, dp(52), 0, 0, 0)
             showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
         }
@@ -139,12 +169,12 @@ class MainActivity : Activity() {
     }
 
     private fun home() {
-        val p = page("Resumen")
+        val p = page("Opti")
         // Pestaña oculta: tocar el título 5 veces
         var taps = 0
         p.getChildAt(0).setOnClickListener { if (++taps >= 5) { taps = 0; errorLog() } }
         val search = EditText(this).apply {
-            hint = "Buscar herramienta"; isSingleLine = true; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            hint = "Buscar herramienta"; isSingleLine = true; setTextColor(Color.WHITE); setHintTextColor(muted)
             background = round(cardColor); setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         p.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
@@ -153,12 +183,14 @@ class MainActivity : Activity() {
         getSystemService(ActivityManager::class.java).getMemoryInfo(info)
         val disk = android.os.StatFs(filesDir.path)
         val used = 100 - disk.availableBytes * 100 / disk.totalBytes
+        val percent = ((info.totalMem - info.availMem) * 100 / info.totalMem).toInt()
+        p.addView(gauge(percent), LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(16) })
         val metrics = LinearLayout(this)
         listOf("%.1f GB".format(info.availMem / 1073741824.0) to "RAM disponible", "$used %" to "Almacenamiento usado")
             .forEach { (value, label) ->
                 val m = column()
-                m.background = round(cardColor); m.elevation = dp(8).toFloat()
-                m.addView(text(value, 30f)); m.addView(text(label, 13f, Color.GRAY))
+                m.background = round(cardColor); m.elevation = 0f
+                m.addView(text(value, 30f)); m.addView(text(label, 13f, muted))
                 metrics.addView(m, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(14), dp(4), 0) })
             }
         p.addView(metrics)
@@ -180,10 +212,10 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {}
         })
         show("")
+        tweaks(p)
     }
 
-    private fun tweaks() {
-        val root = page("Ajustes")
+    private fun tweaks(root: LinearLayout) {
         var p = group(root, "PROTECCIÓN")
         val guard = Switch(this).apply {
             text = "Guardián: restringir apps cerradas"; setTextColor(Color.WHITE); textSize = 17f
@@ -203,14 +235,12 @@ class MainActivity : Activity() {
             }
         }
         p.addView(guard)
-        card(p, "Compactar RAM", "Comprime procesos sin cerrarlos") { compact() }
         card(p, "Limitar apps en caché", "Menos RAM a cambio de más recargas") { cacheLimit() }
         card(p, "Compactar cada cierto tiempo", "Requiere el Guardián encendido") { chooseInterval() }
         card(p, "Estado del compresor", "Comprueba en vivo que está funcionando") { compressorStatus() }
         card(p, "Red y ping", "Medir y ajustar Wi-Fi y datos") { network() }
         card(p, "Excepciones del Guardián", "Apps que nunca se restringen") { chooseExceptions() }
         p = group(root, "RENDIMIENTO Y MEMORIA")
-        card(p, "Limpiar cachés", "Libera espacio temporal") { run("pm trim-caches 999G") }
         card(p, "Compilar apps", "Tarda varios minutos y puede calentar el móvil") { compileAll() }
         p = group(root, "PANTALLA Y BATERÍA")
         tweak(p, "Animaciones rápidas (0.5x)", "global",
@@ -456,7 +486,7 @@ class MainActivity : Activity() {
     private fun compressorStatus() {
         val p = page("Compresor")
         val state = text("", 22f)
-        val detail = text("", 15f, Color.LTGRAY)
+        val detail = text("", 15f, muted)
         p.addView(state); p.addView(detail)
         val tick = object : Runnable {
             override fun run() {
@@ -642,7 +672,7 @@ class MainActivity : Activity() {
         val root = column(); content.addView(root)
         root.addView(text("Apps", 34f, Color.WHITE))
         root.addView(Button(this).apply { text = "Gestionar varias apps"; setOnClickListener { batch() } })
-        val search = EditText(this).apply { hint = "Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true }
+        val search = EditText(this).apply { hint = "Buscar por nombre"; setTextColor(Color.WHITE); setHintTextColor(muted); isSingleLine = true }
         val onlyOff = CheckBox(this).apply { text = "Solo desactivadas"; setTextColor(Color.WHITE) }
         val list = ListView(this)
         val kind = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -700,7 +730,7 @@ class MainActivity : Activity() {
             else if (app.enabled && levels[app.packageName] == 0) protectedApp(app.packageName) { load() }
             else confirm(app.packageName, !app.enabled) { load() } }
         list.setOnItemLongClickListener { _, _, i, _ -> actions(shown[i].packageName); true }
-        root.addView(text("Mantén pulsada una app para detenerla o restringirla", 13f, Color.GRAY), 1)
+        root.addView(text("Mantén pulsada una app para detenerla o restringirla", 13f, muted), 1)
         load()
     }
 
