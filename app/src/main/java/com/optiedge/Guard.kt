@@ -159,6 +159,7 @@ class Guard : Service() {
         val skip = exceptions()
         var stopped = 0
         for (app in packageManager.getInstalledApplications(0)) {
+            if (!active) return
             val p = app.packageName
             if (p !in running || p in open || p in skip || app.uid % 100000 < 10000) continue
             if (essential.any { p == it || (it != "android" && p.startsWith(it)) }) continue

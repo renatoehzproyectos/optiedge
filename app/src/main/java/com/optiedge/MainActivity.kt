@@ -116,7 +116,7 @@ class MainActivity : Activity() {
         "Excepciones" in t -> R.drawable.ic_list
         "Compactar" in t -> R.drawable.ic_compress
         "Red y ping" in t || "Medir" in t -> R.drawable.ic_link
-        "Actualizar" in t -> R.drawable.ic_refresh
+        "Actualizar" in t || "normalidad" in t -> R.drawable.ic_refresh
         else -> R.drawable.ic_memory
     }
 
@@ -195,6 +195,8 @@ class MainActivity : Activity() {
             }
         p.addView(metrics)
 
+        card(group(p, "RESTAURAR"), "Volver a la normalidad", "Activa todas las apps y deshace los cambios de OptiEdge") { askRestore() }
+
         val tools = group(p, "HERRAMIENTAS")
         val actions = listOf<Triple<String, String, () -> Unit>>(
             Triple("Conectar Shizuku", if (ready()) "Conectado" else "Toca para dar permiso", { connect() }),
@@ -264,6 +266,120 @@ class MainActivity : Activity() {
             listOf("peak_refresh_rate", "min_refresh_rate"), "144.0")
         tweak(p, "No buscar Wi-Fi con el Wi-Fi apagado", "global", listOf("wifi_scan_always_enabled"), "0")
         tweak(p, "No buscar Bluetooth con el Bluetooth apagado", "global", listOf("ble_scan_always_enabled"), "0")
+    }
+
+    private fun askRestore() {
+        if (!ready()) return toast("Conecta Shizuku primero")
+        AlertDialog.Builder(this).setTitle("¿Volver a la normalidad?")
+            .setMessage("Se activarán TODAS las apps desactivadas (también las que venían así de fábrica o que desactivaste tú), " +
+                "se restaurarán las apps del sistema quitadas y se desharán los ajustes de OptiEdge. Puede tardar varios minutos.")
+            .setPositiveButton("Restaurar todo") { _, _ -> restoreAll() }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun restoreAll() {
+        // Primero se apaga el Guardián para que no vuelva a cambiar nada
+        val g = guardPrefs()
+        g.edit().putBoolean("on", false).putBoolean("manage", false).putBoolean("wasOn", false)
+            .putInt("every", 0).putInt("wasEvery", 0).commit()
+        stopService(Intent(this, Guard::class.java))
+
+        io({
+            val failed = mutableListOf<String>()
+            fun attempt(cmd: String): Boolean {
+                val ok = sh(cmd).first
+                if (!ok) failed.add(cmd)
+                return ok
+            }
+            fun packages(cmd: String) = sh(cmd).let { r ->
+                if (!r.first) failed.add(cmd)
+                r.second.lines().filter { it.startsWith("package:") }.map { it.removePrefix("package:").trim() }.toSet()
+            }
+            step(0, 1, "Deteniendo el Guardián")
+            Thread.sleep(3000)
+
+            // 1. Apps quitadas y desactivadas
+            val present = packages("pm list packages --user 0")
+            val removed = if (present.isEmpty()) emptyList() else (packages("pm list packages -u --user 0") - present).toList()
+            var restored = 0
+            removed.forEachIndexed { i, p ->
+                step(i, removed.size, "Restaurando $p")
+                if (sh("cmd package install-existing --user 0 $p").first) restored++ else failed.add("restaurar $p")
+            }
+            val disabled = packages("pm list packages -d --user 0").toList()
+            var enabled = 0
+            disabled.forEachIndexed { i, p ->
+                step(i, disabled.size, "Activando $p")
+                if (attempt("pm enable --user 0 $p")) enabled++
+            }
+
+            // 2. Segundo plano permitido para todas
+            val blocked = sh("cmd appops query-op --user 0 RUN_ANY_IN_BACKGROUND ignore").let { r ->
+                if (!r.first) failed.add("consultar apps restringidas")
+                r.second.lines().map { it.trim() }.filter { it.matches(Regex("[\\w.]+")) && '.' in it }
+            }
+            val pending = (blocked + g.getStringSet("restricted", emptySet())!!).distinct()
+            pending.forEachIndexed { i, p ->
+                step(i, pending.size, "Permitiendo $p")
+                attempt("cmd appops set $p RUN_ANY_IN_BACKGROUND allow")
+            }
+            g.edit().remove("restricted").commit()
+
+            // 3. Ajustes del sistema
+            step(0, 1, "Restaurando ajustes")
+            attempt("cmd deviceidle whitelist -$packageName")
+            attempt("cmd wifi force-low-latency-mode disabled")
+            attempt("cmd netpolicy set restrict-background false")
+
+            val cacheTarget = "activity_manager max_cached_processes"
+            val cache = prefs.getString("cachedLimit", "null")
+            attempt(if (cache == "null") "device_config delete $cacheTarget" else "device_config put $cacheTarget $cache")
+
+            fun put(ns: String, key: String, v: String) =
+                attempt(if (v == "null") "settings delete $ns $key" else "settings put $ns $key $v")
+
+            // Valor guardado; si no existe (app reinstalada), solo se toca lo que coincide con OptiEdge
+            fun original(ns: String, key: String, ours: String, normal: String) {
+                val old = prefs.getString(key, null)
+                if (old != null) put(ns, key, old)
+                else if (sh("settings get $ns $key").second == ours) put(ns, key, normal)
+            }
+            listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+                .forEach { original("global", it, "0.5", "1.0") }
+            listOf("peak_refresh_rate", "min_refresh_rate").forEach { original("system", it, "144.0", "null") }
+            listOf("wifi_scan_always_enabled", "ble_scan_always_enabled").forEach { original("global", it, "0", "1") }
+
+            val dnsMode = prefs.getString("dnsMode", null)
+            if (dnsMode != null) {
+                put("global", "private_dns_specifier", prefs.getString("dnsHost", "null")!!)
+                put("global", "private_dns_mode", dnsMode)
+            } else if (sh("settings get global private_dns_specifier").second in listOf("one.one.one.one", "dns.google")) {
+                put("global", "private_dns_specifier", "null")
+                put("global", "private_dns_mode", "opportunistic")
+            }
+
+            // Los originales solo se olvidan si no hubo fallos, para poder reintentar
+            if (failed.isEmpty()) prefs.edit().clear().commit()
+
+            // 4. Apps detenidas (pm unstop no existe en todas las versiones) y compilación
+            val all = packages("pm list packages --user 0").toList()
+            all.forEachIndexed { i, p ->
+                if (cancelled) return@forEachIndexed
+                step(i, all.size, "Reactivando y restableciendo $p")
+                sh("pm help | grep -q unstop && pm unstop --user 0 $p; true")
+                sh("cmd package compile --reset $p >/dev/null 2>&1; true")
+            }
+
+            failed.isEmpty() to "Apps activadas: $enabled de ${disabled.size}\n" +
+                "Apps del sistema restauradas: $restored de ${removed.size}\n" +
+                "Segundo plano revisado: ${pending.size}\n" +
+                (if (cancelled) "La última fase se detuvo antes de terminar.\n" else "") +
+                (if (failed.isEmpty()) "Sin fallos." else "No se pudo (${failed.size}):\n" + failed.joinToString("\n")) +
+                "\n\nReinicia el teléfono y abre las apps cuyos avisos o alarmas quieras recuperar."
+        }, cancellable = true) { ok, out ->
+            home()
+            show(if (ok) "Teléfono restaurado" else "Restaurado con fallos", out)
+        }
     }
 
     private fun ready() = try {

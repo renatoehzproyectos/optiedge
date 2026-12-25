@@ -1,7 +1,7 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.optiedge"; compileSdk = 35
-    defaultConfig { applicationId = "com.optiedge"; minSdk = 30; targetSdk = 35; versionCode = 33; versionName = "1.32" }
+    defaultConfig { applicationId = "com.optiedge"; minSdk = 30; targetSdk = 35; versionCode = 34; versionName = "1.33" }
     buildTypes {
         release {
             isMinifyEnabled = true; isShrinkResources = true
